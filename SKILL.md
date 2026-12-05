@@ -7,7 +7,7 @@ description: "Build Streamlit apps with st_pivot_table — a BI-focused pivot ta
 
 `streamlit-pivot` provides `st_pivot_table` — a BI-focused pivot table component built with Streamlit Components V2, React, and TypeScript. It supports multi-dimensional pivoting, interactive sorting/filtering, subtotals with collapse/expand, conditional formatting, Excel/CSV/TSV/clipboard export, drill-down detail panels, drag-and-drop field configuration, synthetic (derived) measures with a formula engine, date/time hierarchies with period-over-period comparisons, hierarchical row layouts, values axis placement (put measures on rows for income-statement-style reports), multi-field chained sorting, Top N / Bottom N and value-predicate analytical filters, column resize, fullscreen mode, and server-side pre-aggregation for large datasets.
 
-**Current version:** 0.6.0
+**Current version:** 0.7.0
 **Requirements:** Python >= 3.10, Streamlit >= 1.51
 
 ## When to Use
