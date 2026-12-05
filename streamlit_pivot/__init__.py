@@ -1261,9 +1261,12 @@ def _resolve_dim_value_series(
             if pd.notna(v)
             else ("(null)" if null_handling_mode == "separate" else "")
         )
+    # Cast to object first: filling a numeric dtype with a string is deprecated
+    # in pandas, and casting straight to str would turn nulls into "nan".
+    obj = series.astype(object)
     if null_handling_mode == "separate":
-        return series.fillna("(null)").replace("", "(null)").astype(str)
-    return series.fillna("").astype(str)
+        return obj.fillna("(null)").replace("", "(null)").astype(str)
+    return obj.fillna("").astype(str)
 
 
 def _coerce_measure_series(series: Any, field: str, null_handling: Any) -> Any:
@@ -2430,7 +2433,7 @@ def _compute_hybrid_totals(
                         }
                     )
 
-                working.drop(columns=[tp_col_name], inplace=True)
+                working = working.drop(columns=[tp_col_name])
 
         if temporal_parent_entries:
             result["temporal_parent"] = temporal_parent_entries
@@ -2554,7 +2557,7 @@ def _compute_hybrid_totals(
                                 *col_parts[_idx + 1 :],
                             ],
                         )
-                        working.drop(columns=[col_tp_name], inplace=True)
+                        working = working.drop(columns=[col_tp_name])
 
                 # Temporal row-parent grand totals (no column dimension)
                 wk_trpg, named_trpg, avg_trpg, omap_trpg = _build_sidecar_named_agg(
@@ -2587,7 +2590,7 @@ def _compute_hybrid_totals(
                         }
                     )
 
-                working.drop(columns=[tp_col_name], inplace=True)
+                working = working.drop(columns=[tp_col_name])
 
         if temporal_row_parent_entries:
             result["temporal_row_parent"] = temporal_row_parent_entries

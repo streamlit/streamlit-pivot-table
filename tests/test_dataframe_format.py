@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 import pandas as pd
+import pytest
 
 
 # ---------------------------------------------------------------------------
@@ -1031,6 +1032,19 @@ class TestResolveDimValueSeries:
         s = pd.Series(["US", "EU"])
         result = pivot_module._resolve_dim_value_series(s, None, "exclude")
         assert list(result) == ["US", "EU"]
+
+    @pytest.mark.parametrize(
+        ("mode", "null_key"), [("separate", "(null)"), ("exclude", "")]
+    )
+    def test_categorical_with_nulls(self, pivot_module, mode, null_key):
+        """Categorical nulls resolve to the null key instead of raising.
+
+        Filling a Categorical with a value outside its categories raises
+        TypeError, so the series must leave the categorical dtype first.
+        """
+        s = pd.Series(["US", None, "EU"], dtype="category")
+        result = pivot_module._resolve_dim_value_series(s, None, mode)
+        assert list(result) == ["US", null_key, "EU"]
 
 
 # ---------------------------------------------------------------------------

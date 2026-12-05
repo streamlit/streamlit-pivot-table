@@ -1137,6 +1137,24 @@ class TestComputeHybridTotals:
         assert sidecar is not None
         assert abs(sidecar["grand"]["revenue"] - df["revenue"].mean()) < 1e-9
 
+    def test_categorical_row_dim_with_nulls(self, pivot_module):
+        """A categorical row dimension containing nulls groups them under (null)."""
+        df = pd.DataFrame(
+            {
+                "region": pd.Series(["US", None, "EU", None], dtype="category"),
+                "year": ["2023", "2023", "2024", "2024"],
+                "revenue": [100.0, 40.0, 200.0, 60.0],
+            }
+        )
+        sidecar = pivot_module._compute_hybrid_totals(
+            df, self._cfg("median"), "separate"
+        )
+        assert sidecar is not None
+        row_vals = {tuple(e["key"]): e["values"]["revenue"] for e in sidecar["row"]}
+        assert row_vals[("(null)",)] == 50.0
+        assert row_vals[("US",)] == 100.0
+        assert row_vals[("EU",)] == 200.0
+
     def test_zero_null_handling_affects_avg(self, pivot_module):
         df = pd.DataFrame(
             {
