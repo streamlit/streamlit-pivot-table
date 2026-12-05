@@ -1304,6 +1304,19 @@ The panel contains:
 
 External config changes (toolbar DnD, Reset, Swap, config import) while the panel is open will close it and discard uncommitted edits. See [Locked Mode](#locked-mode) for viewer-mode behavior.
 
+#### Docking the Settings Panel beside the table
+
+By default the Settings Panel opens as a popover over the table. Click the **dock** button in the panel header to show it as a sidebar to the right of the table instead, so you can see the table while editing. Click it again to go back to the popover. The choice is remembered per pivot table in the browser's `localStorage`.
+
+A docked panel behaves differently from the popover:
+
+- It stays open when you click elsewhere, press **Escape**, or drag toolbar chips. Close it with the **×** in its header or the toolbar **Settings** button.
+- **Apply** keeps it open, so you can make several rounds of changes in a row.
+- **Cancel** is replaced by **Reset**, which discards your unapplied changes without closing the panel.
+- When the fields it edits (rows, columns, values, filters, totals, layout, …) change from outside — toolbar DnD, Reset, Swap, config import — it re-syncs to the new config instead of closing, which discards unapplied changes. Header-menu filters count as such a change. Sorting and expanding or collapsing groups don't, and leave your unapplied changes alone.
+
+Docking also works in fullscreen mode. It is a frontend-only setting; no Python parameter is needed.
+
 ### Field Search
 
 When the Settings Panel has more than **8 available fields**, a search input appears at the top of the Available Fields section. Typing filters the field chips in place. The container maintains its initial height even when search reduces the visible chips.

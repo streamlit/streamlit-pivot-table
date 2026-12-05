@@ -66,6 +66,66 @@
   outline: none;
 }
 
+/* --- Docked mode: panel sits in PivotRoot's dock slot beside the table --- */
+
+.wrapperDocked {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin-left: 12px;
+}
+
+.panelDocked {
+  position: relative;
+  top: auto;
+  right: auto;
+  z-index: auto;
+  min-height: 0;
+  box-shadow: none;
+}
+
+/* --- Panel header: title + dock toggle (+ close when docked) --- */
+
+.panelHeader {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-bottom: 2px;
+}
+
+.panelTitle {
+  flex: 1;
+  font-weight: 600;
+  font-size: 0.8em;
+  color: var(--st-text-color);
+}
+
+.panelHeaderBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: var(--st-base-radius);
+  background: none;
+  color: var(--st-text-color);
+  opacity: 0.7;
+  cursor: pointer;
+  transition: background 0.12s, opacity 0.12s;
+}
+
+.panelHeaderBtn:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--st-text-color) 8%, transparent);
+}
+
+.panelHeaderBtn:focus-visible {
+  outline: 2px solid var(--st-primary-color);
+  outline-offset: 1px;
+}
+
 /* --- Section titles --- */
 
 .sectionTitle {
@@ -1148,6 +1208,12 @@
 
 .cancelBtn:hover {
   background: color-mix(in srgb, var(--st-text-color) 5%, transparent);
+}
+
+.cancelBtn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  background: none;
 }
 
 .applyBtn {
