@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   render,
   screen,
@@ -3934,5 +3934,195 @@ describe("cleanupConfigAfterFieldChanges – analytical filter cleanup", () => {
     const next = { ...old, synthetic_measures: undefined };
     const result = cleanupConfigAfterFieldChanges(old, next);
     expect(result.value_filters).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Toolbar — settings panel docked beside the table
+// ---------------------------------------------------------------------------
+
+describe("Toolbar - docked settings panel", () => {
+  let dock: HTMLDivElement;
+  let instanceCounter = 0;
+
+  beforeEach(() => {
+    dock = document.createElement("div");
+    dock.setAttribute("data-testid", "test-dock-slot");
+    document.body.appendChild(dock);
+  });
+  afterEach(() => dock.remove());
+
+  // A fresh instanceKey per render keeps a persisted dock preference from one
+  // test leaking into the next.
+  const renderDockable = (
+    overrides: Partial<React.ComponentProps<typeof Toolbar>> = {},
+  ) => {
+    const props: React.ComponentProps<typeof Toolbar> = {
+      instanceKey: `dock-test-${++instanceCounter}`,
+      config: makeConfig({ rows: ["region"], columns: [] }),
+      allColumns: ALL_COLUMNS,
+      numericColumns: NUMERIC_COLUMNS,
+      onConfigChange: vi.fn(),
+      settingsDockTarget: dock,
+      ...overrides,
+    };
+    const utils = render(<Toolbar {...props} />);
+    return { ...utils, props };
+  };
+
+  const openAndDock = () => {
+    fireEvent.click(screen.getByTestId("toolbar-settings"));
+    fireEvent.click(screen.getByTestId("settings-dock-toggle"));
+    return screen.getByTestId("settings-panel");
+  };
+
+  it("hides the dock toggle when no dock target is provided", () => {
+    renderDockable({ settingsDockTarget: undefined });
+    fireEvent.click(screen.getByTestId("toolbar-settings"));
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-dock-toggle")).toBeNull();
+  });
+
+  it("opens as a popover by default", () => {
+    renderDockable();
+    fireEvent.click(screen.getByTestId("toolbar-settings"));
+    const panel = screen.getByTestId("settings-panel");
+    expect(dock).not.toContainElement(panel);
+    expect(panel).toHaveAttribute("role", "dialog");
+    expect(panel).not.toHaveAttribute("data-docked");
+  });
+
+  it("moves the panel into the dock target when docked", () => {
+    renderDockable();
+    const panel = openAndDock();
+    expect(dock).toContainElement(panel);
+    expect(panel).toHaveAttribute("data-docked", "true");
+    expect(panel).toHaveAttribute("role", "region");
+    expect(screen.getByTestId("settings-dock-toggle")).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+  });
+
+  it("stays open on outside clicks and Escape when docked", async () => {
+    renderDockable();
+    const panel = openAndDock();
+    fireEvent.mouseDown(document.body);
+    fireEvent.keyDown(panel, { key: "Escape" });
+    // Give a close animation time to finish if one had started.
+    await new Promise((r) => setTimeout(r, 250));
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+  });
+
+  it("stays open after Apply and re-syncs the draft from the applied config", async () => {
+    const handleChange = vi.fn();
+    const { rerender, props } = renderDockable({
+      onConfigChange: handleChange,
+    });
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-available-category"));
+    fireEvent.click(screen.getByText("Add to Rows"));
+    fireEvent.click(screen.getByTestId("settings-apply"));
+
+    expect(handleChange).toHaveBeenCalledTimes(1);
+    const applied = handleChange.mock.calls[0][0];
+    expect(applied.rows).toEqual(["region", "category"]);
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+
+    // The parent feeds the applied config back in.
+    rerender(<Toolbar {...props} config={applied} />);
+    await waitFor(() =>
+      expect(screen.getByTestId("settings-apply")).toBeDisabled(),
+    );
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+  });
+
+  it("replaces Cancel with Reset, which discards the draft without closing", () => {
+    const handleChange = vi.fn();
+    renderDockable({ onConfigChange: handleChange });
+    openAndDock();
+    expect(screen.queryByTestId("settings-cancel")).toBeNull();
+    expect(screen.getByTestId("settings-reset")).toBeDisabled();
+
+    fireEvent.click(screen.getByTestId("settings-rows-remove-region"));
+    expect(screen.queryByTestId("settings-rows-chip-region")).toBeNull();
+    expect(screen.getByTestId("settings-reset")).toBeEnabled();
+
+    fireEvent.click(screen.getByTestId("settings-reset"));
+    expect(screen.getByTestId("settings-rows-chip-region")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-apply")).toBeDisabled();
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+    expect(handleChange).not.toHaveBeenCalled();
+  });
+
+  it("keeps the draft on unrelated config changes such as sorting", () => {
+    const { rerender, props } = renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-rows-remove-region"));
+
+    rerender(
+      <Toolbar
+        {...props}
+        config={{ ...props.config, row_sort: { by: "key", direction: "desc" } }}
+      />,
+    );
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-rows-chip-region")).toBeNull();
+    expect(screen.getByTestId("settings-apply")).toBeEnabled();
+  });
+
+  it("re-syncs the draft when a staged field changes externally", () => {
+    const { rerender, props } = renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-rows-remove-region"));
+
+    rerender(
+      <Toolbar {...props} config={{ ...props.config, rows: ["year"] }} />,
+    );
+    expect(screen.getByTestId("settings-panel")).toBeInTheDocument();
+    expect(screen.getByTestId("settings-rows-chip-year")).toBeInTheDocument();
+    expect(screen.queryByTestId("settings-rows-chip-region")).toBeNull();
+    expect(screen.getByTestId("settings-apply")).toBeDisabled();
+  });
+
+  it("closes from the panel close button", async () => {
+    renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-close"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("settings-panel")).toBeNull(),
+    );
+  });
+
+  it("closes from the toolbar settings button", async () => {
+    renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("toolbar-settings"));
+    await waitFor(() =>
+      expect(screen.queryByTestId("settings-panel")).toBeNull(),
+    );
+  });
+
+  it("undocking returns the panel to a popover that closes on outside click", async () => {
+    renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-dock-toggle"));
+    const panel = screen.getByTestId("settings-panel");
+    expect(dock).not.toContainElement(panel);
+    expect(panel).toHaveAttribute("role", "dialog");
+
+    fireEvent.mouseDown(document.body);
+    await waitFor(() =>
+      expect(screen.queryByTestId("settings-panel")).toBeNull(),
+    );
+  });
+
+  it("keeps the docked draft when undocking", () => {
+    renderDockable();
+    openAndDock();
+    fireEvent.click(screen.getByTestId("settings-rows-remove-region"));
+    fireEvent.click(screen.getByTestId("settings-dock-toggle"));
+    expect(screen.queryByTestId("settings-rows-chip-region")).toBeNull();
+    expect(screen.getByTestId("settings-apply")).toBeEnabled();
   });
 });

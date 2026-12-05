@@ -1009,6 +1009,11 @@ const PivotRoot: FC<PivotRootProps> = ({
   );
 
   const containerRef = useRef<HTMLDivElement>(null);
+  // Slot beside the table that the settings panel portals into when docked.
+  // State (not a ref) so Toolbar re-renders once the element exists.
+  const [settingsDockEl, setSettingsDockEl] = useState<HTMLDivElement | null>(
+    null,
+  );
 
   const handleToggleFullscreen = useCallback(() => {
     setIsFullscreen((prev) => {
@@ -1124,6 +1129,7 @@ const PivotRoot: FC<PivotRootProps> = ({
             onOpenGroupManager={
               currentConfig.interactive ? handleOpenGroupManager : undefined
             }
+            settingsDockTarget={settingsDockEl}
           />
         )}
 
@@ -1150,120 +1156,147 @@ const PivotRoot: FC<PivotRootProps> = ({
           )}
 
         <div
-          style={
-            isFullscreen
-              ? {
-                  flex: 1,
-                  minHeight: 0,
-                  display: "flex",
-                  flexDirection: "column" as const,
-                  overflow: "hidden",
-                }
-              : undefined
-          }
+          data-testid="pivot-body"
+          style={{
+            display: "flex",
+            alignItems: isFullscreen ? "stretch" : "flex-start",
+            ...(isFullscreen ? { flex: 1, minHeight: 0 } : {}),
+          }}
         >
-          {pivotData ? (
-            budget?.needsVirtualization ? (
-              <VirtualizedTableRenderer
-                pivotData={pivotData}
-                config={currentConfig}
-                adaptiveDateGrains={typedAdaptiveGrains}
-                onCellClick={handleCellClick}
-                maxColumns={
-                  budget.columnsTruncated
-                    ? budget.truncatedColumnCount
-                    : undefined
-                }
-                containerHeight={
-                  isFullscreen ? windowHeight : (max_height ?? 500)
-                }
-                onSortChange={
-                  currentConfig.interactive ? handleSortChange : undefined
-                }
-                onFilterChange={
-                  currentConfig.interactive ? handleFilterChange : undefined
-                }
-                onConfigChange={
-                  currentConfig.interactive && !locked
-                    ? handleConfigChange
-                    : undefined
-                }
-                onShowValuesAsChange={
-                  currentConfig.interactive
-                    ? handleShowValuesAsChange
-                    : undefined
-                }
-                onCollapseChange={
-                  currentConfig.interactive ? handleCollapseChange : undefined
-                }
-                onOpenGroupManager={
-                  currentConfig.interactive ? handleOpenGroupManager : undefined
-                }
-                menuLimit={menu_limit}
-                scrollable={isFullscreen}
-              />
+          <div
+            style={{
+              flex: "1 1 0%",
+              minWidth: 0,
+              ...(isFullscreen
+                ? {
+                    minHeight: 0,
+                    display: "flex",
+                    flexDirection: "column" as const,
+                    overflow: "hidden",
+                  }
+                : {}),
+            }}
+          >
+            {pivotData ? (
+              budget?.needsVirtualization ? (
+                <VirtualizedTableRenderer
+                  pivotData={pivotData}
+                  config={currentConfig}
+                  adaptiveDateGrains={typedAdaptiveGrains}
+                  onCellClick={handleCellClick}
+                  maxColumns={
+                    budget.columnsTruncated
+                      ? budget.truncatedColumnCount
+                      : undefined
+                  }
+                  containerHeight={
+                    isFullscreen ? windowHeight : (max_height ?? 500)
+                  }
+                  onSortChange={
+                    currentConfig.interactive ? handleSortChange : undefined
+                  }
+                  onFilterChange={
+                    currentConfig.interactive ? handleFilterChange : undefined
+                  }
+                  onConfigChange={
+                    currentConfig.interactive && !locked
+                      ? handleConfigChange
+                      : undefined
+                  }
+                  onShowValuesAsChange={
+                    currentConfig.interactive
+                      ? handleShowValuesAsChange
+                      : undefined
+                  }
+                  onCollapseChange={
+                    currentConfig.interactive ? handleCollapseChange : undefined
+                  }
+                  onOpenGroupManager={
+                    currentConfig.interactive
+                      ? handleOpenGroupManager
+                      : undefined
+                  }
+                  menuLimit={menu_limit}
+                  scrollable={isFullscreen}
+                />
+              ) : (
+                <TableRenderer
+                  pivotData={pivotData}
+                  config={currentConfig}
+                  adaptiveDateGrains={typedAdaptiveGrains}
+                  onCellClick={handleCellClick}
+                  maxColumns={
+                    budget?.columnsTruncated
+                      ? budget.truncatedColumnCount
+                      : undefined
+                  }
+                  maxRows={safeMaxRows}
+                  onSortChange={
+                    currentConfig.interactive ? handleSortChange : undefined
+                  }
+                  onFilterChange={
+                    currentConfig.interactive ? handleFilterChange : undefined
+                  }
+                  onConfigChange={
+                    currentConfig.interactive && !locked
+                      ? handleConfigChange
+                      : undefined
+                  }
+                  onShowValuesAsChange={
+                    currentConfig.interactive
+                      ? handleShowValuesAsChange
+                      : undefined
+                  }
+                  onTopNFilterChange={
+                    currentConfig.interactive
+                      ? handleTopNFilterChange
+                      : undefined
+                  }
+                  onValueFilterChange={
+                    currentConfig.interactive
+                      ? handleValueFilterChange
+                      : undefined
+                  }
+                  onCollapseChange={
+                    currentConfig.interactive ? handleCollapseChange : undefined
+                  }
+                  onOpenGroupManager={
+                    currentConfig.interactive
+                      ? handleOpenGroupManager
+                      : undefined
+                  }
+                  menuLimit={menu_limit}
+                  scrollable={isFullscreen}
+                  maxHeight={isFullscreen ? undefined : (max_height ?? 500)}
+                  onOverflowChange={setIsTableScrollable}
+                />
+              )
             ) : (
-              <TableRenderer
-                pivotData={pivotData}
-                config={currentConfig}
-                adaptiveDateGrains={typedAdaptiveGrains}
-                onCellClick={handleCellClick}
-                maxColumns={
-                  budget?.columnsTruncated
-                    ? budget.truncatedColumnCount
-                    : undefined
-                }
-                maxRows={safeMaxRows}
-                onSortChange={
-                  currentConfig.interactive ? handleSortChange : undefined
-                }
-                onFilterChange={
-                  currentConfig.interactive ? handleFilterChange : undefined
-                }
-                onConfigChange={
-                  currentConfig.interactive && !locked
-                    ? handleConfigChange
-                    : undefined
-                }
-                onShowValuesAsChange={
-                  currentConfig.interactive
-                    ? handleShowValuesAsChange
-                    : undefined
-                }
-                onTopNFilterChange={
-                  currentConfig.interactive ? handleTopNFilterChange : undefined
-                }
-                onValueFilterChange={
-                  currentConfig.interactive
-                    ? handleValueFilterChange
-                    : undefined
-                }
-                onCollapseChange={
-                  currentConfig.interactive ? handleCollapseChange : undefined
-                }
-                onOpenGroupManager={
-                  currentConfig.interactive ? handleOpenGroupManager : undefined
-                }
-                menuLimit={menu_limit}
-                scrollable={isFullscreen}
-                maxHeight={isFullscreen ? undefined : (max_height ?? 500)}
-                onOverflowChange={setIsTableScrollable}
-              />
-            )
-          ) : (
-            <div
-              data-testid="pivot-table-empty"
-              style={{
-                padding: "24px",
-                textAlign: "center",
-                opacity: 0.6,
-                fontStyle: "italic",
-              }}
-            >
-              No data to display. Provide a DataFrame with rows, columns, and
-              values configured.
-            </div>
-          )}
+              <div
+                data-testid="pivot-table-empty"
+                style={{
+                  padding: "24px",
+                  textAlign: "center",
+                  opacity: 0.6,
+                  fontStyle: "italic",
+                }}
+              >
+                No data to display. Provide a DataFrame with rows, columns, and
+                values configured.
+              </div>
+            )}
+          </div>
+          {/* Empty unless the settings panel is docked (portaled in by Toolbar) */}
+          <div
+            ref={setSettingsDockEl}
+            data-testid="pivot-settings-dock"
+            style={{
+              display: "flex",
+              flexDirection: "column" as const,
+              flex: "0 0 auto",
+              minHeight: 0,
+            }}
+          />
         </div>
 
         {drilldownPayload && pivotData && drilldownEnabled && (

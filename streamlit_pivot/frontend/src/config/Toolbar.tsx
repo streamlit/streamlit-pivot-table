@@ -123,6 +123,24 @@ export interface ToolbarProps {
   onToggleFullscreen?: () => void;
   /** Opens the GroupManagerDialog for a row/col dimension field. */
   onOpenGroupManager?: (field: string) => void;
+  /**
+   * PivotRoot's slot beside the table. When provided, the settings panel
+   * offers a toggle to dock into it instead of opening as a popover.
+   */
+  settingsDockTarget?: Element | null;
+}
+
+function settingsDockedStorageKey(instanceKey: string | undefined): string {
+  return `pivot-settings-docked-${instanceKey ?? "default"}`;
+}
+
+function readSettingsDocked(instanceKey: string | undefined): boolean {
+  try {
+    return localStorage.getItem(settingsDockedStorageKey(instanceKey)) === "1";
+  } catch {
+    // localStorage unavailable (private browsing, sandboxed iframe)
+    return false;
+  }
 }
 
 function configsEqual(a: PivotConfigV1, b: PivotConfigV1): boolean {
@@ -439,6 +457,7 @@ const Toolbar: FC<ToolbarProps> = ({
   isFullscreen,
   onToggleFullscreen,
   onOpenGroupManager,
+  settingsDockTarget,
 }): ReactElement => {
   const emitIfChanged = useCallback(
     (updated: PivotConfigV1) => {
@@ -729,11 +748,35 @@ const Toolbar: FC<ToolbarProps> = ({
   const settingsCloseRef = useRef(handleSettingsClose);
   settingsCloseRef.current = handleSettingsClose;
 
-  // Close settings panel on drag start (avoids stale-state conflicts)
+  // Docked vs popover preference, remembered per pivot instance. Docking is
+  // only possible when PivotRoot provides a slot beside the table.
+  const [settingsDockedPref, setSettingsDockedPref] = useState(() =>
+    readSettingsDocked(instanceKey),
+  );
+  const settingsDocked = settingsDockedPref && !!settingsDockTarget;
+  const settingsDockedRef = useRef(settingsDocked);
+  settingsDockedRef.current = settingsDocked;
+  const handleToggleSettingsDocked = useCallback(() => {
+    setSettingsDockedPref((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(
+          settingsDockedStorageKey(instanceKey),
+          next ? "1" : "0",
+        );
+      } catch {
+        // localStorage unavailable — keep the preference for this session only
+      }
+      return next;
+    });
+  }, [instanceKey]);
+
+  // Close a popover settings panel on drag start (avoids stale-state
+  // conflicts). A docked panel stays open and re-syncs its draft instead.
   const handleDragStartWithSettingsClose = useCallback(
     (event: DragStartEvent) => {
       handleDragStart(event);
-      settingsCloseRef.current();
+      if (!settingsDockedRef.current) settingsCloseRef.current();
     },
     [handleDragStart],
   );
@@ -747,9 +790,10 @@ const Toolbar: FC<ToolbarProps> = ({
   const sectionsExpanded = config.show_sections !== false;
   const handleToggleSections = useCallback(
     (e: React.MouseEvent<HTMLButtonElement>) => {
-      // Close the settings panel whenever sections are toggled so the panel
-      // doesn't linger over a collapsed/expanded layout.
-      setSettingsOpen(false);
+      // Close a popover settings panel whenever sections are toggled so it
+      // doesn't linger over a collapsed/expanded layout. A docked panel sits
+      // beside the table, not over it, so it stays open.
+      if (!settingsDockedRef.current) setSettingsOpen(false);
       emitIfChanged({ ...config, show_sections: !sectionsExpanded });
       // Blur immediately so :focus-within on .utilGroup clears and the toolbar
       // can fade away once the cursor leaves — matching the pre-click hover behaviour.
@@ -1197,6 +1241,11 @@ const Toolbar: FC<ToolbarProps> = ({
             filterFieldValues={filterFieldValues}
             pickerPortalTarget={pickerPortalTarget}
             onOpenGroupManager={onOpenGroupManager}
+            docked={settingsDocked}
+            dockTarget={settingsDockTarget}
+            onToggleDocked={
+              settingsDockTarget ? handleToggleSettingsDocked : undefined
+            }
           />
         </div>
       </div>

@@ -463,6 +463,43 @@ export interface SettingsPanelProps {
   pickerPortalTarget?: Element | null;
   /** Opens the GroupManagerDialog for the given row/col dimension field. */
   onOpenGroupManager?: (field: string) => void;
+  /**
+   * Render the panel docked beside the table (portaled into `dockTarget`)
+   * instead of as a popover. A docked panel stays open on outside clicks and
+   * Apply, and re-syncs its draft when the config changes externally.
+   */
+  docked?: boolean;
+  /** Element the docked panel is portaled into (PivotRoot's dock slot). */
+  dockTarget?: Element | null;
+  /** Toggle docked/popover mode. When omitted, the dock toggle is hidden. */
+  onToggleDocked?: () => void;
+}
+
+/**
+ * Fingerprint of only the config fields the panel stages locally. A docked
+ * panel re-syncs its draft when these change, but not on unrelated changes
+ * such as sorting or expanding groups in the table.
+ */
+function panelFieldsFingerprint(config: PivotConfigV1): string {
+  return JSON.stringify([
+    config.rows,
+    config.columns,
+    config.values,
+    config.aggregation,
+    config.show_values_as ?? null,
+    config.synthetic_measures ?? null,
+    config.value_order ?? null,
+    config.show_totals ?? null,
+    config.show_row_totals ?? null,
+    config.show_column_totals ?? null,
+    config.show_subtotals ?? null,
+    config.row_layout ?? null,
+    config.repeat_row_labels ?? null,
+    config.sticky_headers ?? null,
+    config.values_axis ?? null,
+    config.filter_fields ?? null,
+    config.filters ?? null,
+  ]);
 }
 
 // ---------------------------------------------------------------------------
@@ -499,6 +536,40 @@ const GripDotsIcon: FC = () => (
     <circle cx="6" cy="7" r="1.2" />
     <circle cx="2" cy="12" r="1.2" />
     <circle cx="6" cy="12" r="1.2" />
+  </svg>
+);
+
+const PANEL_ICON_PROPS = {
+  "aria-hidden": true,
+  width: 14,
+  height: 14,
+  viewBox: "0 0 24 24",
+  fill: "none",
+  stroke: "currentColor",
+  strokeWidth: 2,
+  strokeLinecap: "round",
+  strokeLinejoin: "round",
+} as const;
+
+/** Window with a right-hand sidebar: "dock beside table". */
+const DockIcon: FC = () => (
+  <svg {...PANEL_ICON_PROPS}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <path d="M15 4v16" />
+  </svg>
+);
+
+/** Window with a floating card: "show as popover". */
+const UndockIcon: FC = () => (
+  <svg {...PANEL_ICON_PROPS}>
+    <rect x="3" y="4" width="18" height="16" rx="2" />
+    <rect x="11" y="8" width="7" height="6" rx="1" />
+  </svg>
+);
+
+const CloseIcon: FC = () => (
+  <svg {...PANEL_ICON_PROPS}>
+    <path d="M6 6l12 12M18 6L6 18" />
   </svg>
 );
 
@@ -1807,6 +1878,9 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   filterFieldValues,
   pickerPortalTarget,
   onOpenGroupManager,
+  docked = false,
+  dockTarget,
+  onToggleDocked,
 }): ReactElement | null => {
   const panelRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1874,66 +1948,89 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // External config change detection
   const configFingerprintRef = useRef(stringifyPivotConfig(config));
 
+  // Discard the draft: copy every staged field from the current config.
+  const latestConfigRef = useRef(config);
+  latestConfigRef.current = config;
+  const panelFingerprintRef = useRef(panelFieldsFingerprint(config));
+  const resetLocalState = useCallback(() => {
+    const current = latestConfigRef.current;
+    setLocalRows(current.rows);
+    setLocalCols(current.columns);
+    setLocalVals(current.values);
+    setLocalAgg(current.aggregation);
+    setLocalShowAs(current.show_values_as ?? {});
+    setLocalSynthetics(current.synthetic_measures ?? []);
+    setLocalValueOrder(current.value_order);
+    setLocalShowRowTotals(current.show_row_totals ?? current.show_totals);
+    setLocalShowColTotals(current.show_column_totals ?? current.show_totals);
+    setLocalShowSubtotals(current.show_subtotals);
+    setLocalRowLayout(current.row_layout ?? "table");
+    setLocalRepeatLabels(!!current.repeat_row_labels);
+    setLocalStickyHeaders(current.sticky_headers !== false);
+    setLocalValuesAxis(current.values_axis ?? "columns");
+    setLocalFilterFields(current.filter_fields ?? []);
+    setLocalFilters(current.filters ?? {});
+    setSearchQuery("");
+    setSynState(initialSyntheticState);
+    configFingerprintRef.current = stringifyPivotConfig(current);
+    panelFingerprintRef.current = panelFieldsFingerprint(current);
+  }, []);
+
   // Reset local state when panel opens
   useEffect(() => {
-    if (open) {
-      setLocalRows(config.rows);
-      setLocalCols(config.columns);
-      setLocalVals(config.values);
-      setLocalAgg(config.aggregation);
-      setLocalShowAs(config.show_values_as ?? {});
-      setLocalSynthetics(config.synthetic_measures ?? []);
-      setLocalValueOrder(config.value_order);
-      setLocalShowRowTotals(config.show_row_totals ?? config.show_totals);
-      setLocalShowColTotals(config.show_column_totals ?? config.show_totals);
-      setLocalShowSubtotals(config.show_subtotals);
-      setLocalRowLayout(config.row_layout ?? "table");
-      setLocalRepeatLabels(!!config.repeat_row_labels);
-      setLocalStickyHeaders(config.sticky_headers !== false);
-      setLocalValuesAxis(config.values_axis ?? "columns");
-      setLocalFilterFields(config.filter_fields ?? []);
-      setLocalFilters(config.filters ?? {});
-      setSearchQuery("");
-      setSynState(initialSyntheticState);
-      configFingerprintRef.current = stringifyPivotConfig(config);
-    }
-  }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (open) resetLocalState();
+  }, [open, resetLocalState]);
 
-  // Close panel on external config mutation (semantic change only)
+  // External config mutation (semantic change only). A popover closes; a
+  // docked panel stays open and re-syncs its draft, but only when a field it
+  // stages changed (sorting or expanding groups leaves the draft alone).
   const isApplyingRef = useRef(false);
+  const panelFingerprint = panelFieldsFingerprint(config);
   useEffect(() => {
     if (!open) return;
+    if (docked) {
+      if (panelFingerprint !== panelFingerprintRef.current) {
+        resetLocalState();
+      }
+      // Track non-staged changes too, so undocking later doesn't mistake
+      // them for an external mutation and close the popover.
+      configFingerprintRef.current = stringifyPivotConfig(config);
+      return;
+    }
     if (isApplyingRef.current) return;
     const newFingerprint = stringifyPivotConfig(config);
     if (newFingerprint !== configFingerprintRef.current) {
       onClose();
     }
-  }, [config, open, onClose]);
+  }, [config, panelFingerprint, open, docked, onClose, resetLocalState]);
 
-  // Click outside to close (excludeRef prevents the settings button from racing)
-  useClickOutside(containerRef, onClose, open, excludeRef);
+  // Click outside to close (excludeRef prevents the settings button from
+  // racing). A docked panel is part of the layout, so it ignores outside clicks.
+  useClickOutside(containerRef, onClose, open && !docked, excludeRef);
 
   // Focus panel on open
   useEffect(() => {
     if (open) {
       requestAnimationFrame(() => {
-        const first =
-          panelRef.current?.querySelector<HTMLElement>("input, button");
+        const first = panelRef.current?.querySelector<HTMLElement>(
+          "input, button:not([data-panel-header-btn])",
+        );
         (first ?? panelRef.current)?.focus();
       });
     }
   }, [open]);
 
-  // Keyboard: Escape to close
+  // Keyboard: Escape closes a popover. A docked panel is part of the layout
+  // and is closed with its close button or the toolbar settings button.
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {
-      if (e.key === "Escape") {
+      if (e.key === "Escape" && !docked) {
         e.preventDefault();
         e.stopPropagation();
         onClose();
       }
     },
-    [onClose],
+    [onClose, docked],
   );
 
   // -- Available fields computation --
@@ -2824,8 +2921,15 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     requestAnimationFrame(() => {
       isApplyingRef.current = false;
     });
-    onClose();
+    if (docked) {
+      // Stay open; force a re-sync from the applied config when it arrives,
+      // so normalizations made on apply don't leave a phantom "dirty" draft.
+      panelFingerprintRef.current = "";
+    } else {
+      onClose();
+    }
   }, [
+    docked,
     config,
     localRows,
     localCols,
@@ -3058,804 +3162,853 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
 
   if (!visible) return null;
 
-  const panelClassName = `${styles.panel} ${animatingOut ? styles.panelExit : styles.panelEnter}`;
+  const isDocked = docked && !!dockTarget;
+  const panelClassName = `${styles.panel} ${isDocked ? styles.panelDocked : ""} ${animatingOut ? styles.panelExit : styles.panelEnter}`;
 
-  // -- Locked mode --
-  if (locked) {
-    return (
-      <div ref={containerRef} className={styles.wrapper}>
+  // Wraps the panel body in the positioned shell. A docked panel is portaled
+  // into PivotRoot's dock slot beside the table; otherwise it is a popover
+  // anchored to the toolbar settings button.
+  const renderShell = (body: ReactNode): ReactElement => {
+    const shell = (
+      <div
+        ref={containerRef}
+        className={`${styles.wrapper} ${isDocked ? styles.wrapperDocked : ""}`}
+      >
         <div
           ref={panelRef}
           tabIndex={-1}
           className={panelClassName}
-          role="dialog"
+          role={isDocked ? "region" : "dialog"}
           aria-label="Table settings"
           onKeyDown={handleKeyDown}
           data-testid="settings-panel"
+          data-docked={isDocked ? "true" : undefined}
         >
-          <LockedView config={config} showStickyToggle={showStickyToggle} />
+          {onToggleDocked && (
+            <div className={styles.panelHeader}>
+              <span className={styles.panelTitle}>Table Settings</span>
+              <button
+                type="button"
+                data-panel-header-btn
+                className={styles.panelHeaderBtn}
+                onClick={onToggleDocked}
+                aria-pressed={isDocked}
+                aria-label={
+                  isDocked
+                    ? "Show settings as popover"
+                    : "Dock settings beside table"
+                }
+                title={
+                  isDocked
+                    ? "Show settings as popover"
+                    : "Dock settings beside table"
+                }
+                data-testid="settings-dock-toggle"
+              >
+                {isDocked ? <UndockIcon /> : <DockIcon />}
+              </button>
+              {isDocked && (
+                <button
+                  type="button"
+                  data-panel-header-btn
+                  className={styles.panelHeaderBtn}
+                  onClick={onClose}
+                  aria-label="Close settings"
+                  title="Close settings"
+                  data-testid="settings-close"
+                >
+                  <CloseIcon />
+                </button>
+              )}
+            </div>
+          )}
+          {body}
         </div>
       </div>
+    );
+    return isDocked && dockTarget ? createPortal(shell, dockTarget) : shell;
+  };
+
+  // -- Locked mode --
+  if (locked) {
+    return renderShell(
+      <LockedView config={config} showStickyToggle={showStickyToggle} />,
     );
   }
 
   // -- Interactive mode --
-  return (
-    <div ref={containerRef} className={styles.wrapper}>
-      <div
-        ref={panelRef}
-        tabIndex={-1}
-        className={panelClassName}
-        role="dialog"
-        aria-label="Table settings"
-        onKeyDown={handleKeyDown}
-        data-testid="settings-panel"
+  return renderShell(
+    <>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={pointerWithin}
+        onDragStart={handleDragStart}
+        onDragOver={handleDragOver}
+        onDragEnd={handleDragEnd}
+        onDragCancel={handleDragCancel}
       >
-        <DndContext
-          sensors={sensors}
-          collisionDetection={pointerWithin}
-          onDragStart={handleDragStart}
-          onDragOver={handleDragOver}
-          onDragEnd={handleDragEnd}
-          onDragCancel={handleDragCancel}
-        >
-          {/* Available Fields */}
-          <span className={styles.sectionTitle}>Available Fields</span>
-          <span className={styles.sectionHint}>
-            Drag fields to a zone below, or click to add
-          </span>
-          {showFieldSearch && (
-            <div className={styles.fieldSearchWrapper}>
-              <input
-                type="text"
-                className={styles.fieldSearchInput}
-                placeholder="Search fields..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                data-testid="settings-field-search"
-              />
-            </div>
-          )}
-          <div ref={availChipsRef} className={styles.availableFieldsChips}>
-            {filteredAvailable.length === 0 ? (
-              <span className={styles.noFields}>
-                {searchQuery ? "No matching fields" : "No fields available"}
-              </span>
-            ) : (
-              filteredAvailable.map((f) => (
-                <DraggableAvailableChip
-                  key={f}
-                  field={f}
-                  displayLabel={getRenderedValueLabel(config, f)}
-                  onToggleMenu={() => {
-                    if (getAvailableChipMenu(f).length === 0) return;
-                    openAddMenu(f);
-                  }}
-                  isAssigned={
-                    localRows.includes(f) ||
-                    localCols.includes(f) ||
-                    localVals.includes(f) ||
-                    localFilterFields.includes(f)
-                  }
-                  chipRef={(el) => {
-                    if (el) availChipRefs.current.set(f, el);
-                    else availChipRefs.current.delete(f);
-                  }}
-                />
-              ))
-            )}
-          </div>
-
-          {/* Portaled add-menu for available field chips */}
-          {addMenuField &&
-            addMenuPos &&
-            containerRef.current &&
-            createPortal(
-              <div
-                ref={addMenuRef}
-                className={styles.addMenu}
-                style={{
-                  position: "absolute",
-                  top: addMenuPos.top,
-                  left: addMenuPos.left,
-                  zIndex: 50,
-                }}
-                onMouseDown={(e) => e.stopPropagation()}
-              >
-                {getAvailableChipMenu(addMenuField).map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    className={styles.addMenuItem}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      item.action();
-                      setAddMenuField(null);
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>,
-              containerRef.current,
-            )}
-
-          {/* Filters zone */}
-          <span className={styles.sectionTitle}>Filters</span>
-          <DropZone
-            zoneId="filters"
-            isActive={dragActiveZone === "filters" && !dragActiveZoneInvalid}
-            isInvalid={dragActiveZone === "filters" && dragActiveZoneInvalid}
-          >
-            <SortableContext
-              items={localFilterFields.map((f) => makeZoneItemId("filters", f))}
-              strategy={horizontalListSortingStrategy}
-            >
-              {localFilterFields.length === 0 ? (
-                <span className={styles.zoneEmpty}>Drop fields here</span>
-              ) : (
-                localFilterFields.map((field) => (
-                  <FilterZoneChip
-                    key={field}
-                    id={makeZoneItemId("filters", field)}
-                    field={field}
-                    displayLabel={getDimensionLabel(config, field)}
-                    filter={localFilters[field]}
-                    uniqueValues={
-                      filterFieldValues?.[field] ??
-                      pivotData?.getUniqueValues(field) ??
-                      []
-                    }
-                    onFilterChange={handleLocalFilterChange}
-                    onRemove={removeFromFilterZone}
-                    portalTarget={pickerPortalTarget ?? containerRef.current}
-                  />
-                ))
-              )}
-            </SortableContext>
-          </DropZone>
-
-          {/* Rows zone */}
-          <span className={styles.sectionTitle}>Rows</span>
-          <DropZone
-            zoneId="rows"
-            isActive={dragActiveZone === "rows" && !dragActiveZoneInvalid}
-            isInvalid={dragActiveZone === "rows" && dragActiveZoneInvalid}
-          >
-            <SortableContext
-              items={rowSortableIds}
-              strategy={horizontalListSortingStrategy}
-            >
-              {localRows.length === 0 ? (
-                <span className={styles.zoneEmpty}>Drop fields here</span>
-              ) : (
-                localRows.map((field) => {
-                  const gc = (config.member_groups ?? []).filter(
-                    (g) => g.field === field,
-                  ).length;
-                  return (
-                    <ZoneChip
-                      key={field}
-                      id={makeZoneItemId("rows", field)}
-                      zone="rows"
-                      field={field}
-                      displayLabel={getDimensionLabel(config, field)}
-                      isFrozen={frozenColumns?.has(field)}
-                      onRemove={(f) => removeFromZone(f, "rows")}
-                      menuItems={[]}
-                      groupCount={gc}
-                      onOpenGroupManager={
-                        onOpenGroupManager && gc > 0
-                          ? () => onOpenGroupManager(field)
-                          : undefined
-                      }
-                    />
-                  );
-                })
-              )}
-            </SortableContext>
-          </DropZone>
-
-          {/* Columns zone */}
-          <span className={styles.sectionTitle}>Columns</span>
-          <DropZone
-            zoneId="columns"
-            isActive={dragActiveZone === "columns" && !dragActiveZoneInvalid}
-            isInvalid={dragActiveZone === "columns" && dragActiveZoneInvalid}
-          >
-            <SortableContext
-              items={colSortableIds}
-              strategy={horizontalListSortingStrategy}
-            >
-              {localCols.length === 0 ? (
-                <span className={styles.zoneEmpty}>Drop fields here</span>
-              ) : (
-                localCols.map((field) => {
-                  const gc = (config.member_groups ?? []).filter(
-                    (g) => g.field === field,
-                  ).length;
-                  return (
-                    <ZoneChip
-                      key={field}
-                      id={makeZoneItemId("columns", field)}
-                      zone="columns"
-                      field={field}
-                      displayLabel={getDimensionLabel(config, field)}
-                      isFrozen={frozenColumns?.has(field)}
-                      onRemove={(f) => removeFromZone(f, "columns")}
-                      menuItems={[]}
-                      groupCount={gc}
-                      onOpenGroupManager={
-                        onOpenGroupManager && gc > 0
-                          ? () => onOpenGroupManager(field)
-                          : undefined
-                      }
-                    />
-                  );
-                })
-              )}
-            </SortableContext>
-          </DropZone>
-
-          {/* Values zone */}
-          <span className={styles.sectionTitle}>Values</span>
-          <DropZone
-            zoneId="values"
-            isActive={dragActiveZone === "values" && !dragActiveZoneInvalid}
-            isInvalid={dragActiveZone === "values" && dragActiveZoneInvalid}
-            invalidMessage="Only numeric fields can be added to Values"
-          >
-            <SortableContext
-              items={valSortableIds}
-              strategy={horizontalListSortingStrategy}
-            >
-              {localVals.length === 0 && localSynthetics.length === 0 ? (
-                <span className={styles.zoneEmpty}>Drop fields here</span>
-              ) : (
-                orderedValueMeasures.map((id) => {
-                  if (syntheticIdSet.has(id)) {
-                    const measure = localSynthetics.find((m) => m.id === id);
-                    if (!measure) return null;
-                    return (
-                      <SortableSyntheticZoneChip
-                        key={`syn:${measure.id}`}
-                        id={`synthetic::${measure.id}`}
-                        syntheticId={measure.id}
-                        label={measure.label}
-                        onEdit={() => openEditSynthetic(measure)}
-                        onRemove={removeSynthetic}
-                      />
-                    );
-                  }
-                  const field = id;
-                  return (
-                    <ZoneChip
-                      key={`fld:${field}`}
-                      id={makeZoneItemId("values", field)}
-                      zone="values"
-                      field={field}
-                      displayLabel={getRenderedValueLabel(config, field)}
-                      isFrozen={frozenColumns?.has(field)}
-                      isValues
-                      aggLabel={
-                        AGG_LABELS[localAgg?.[field] ?? "sum"]
-                          ? AGG_LABELS[localAgg?.[field] ?? "sum"].slice(0, 3)
-                          : "Sum"
-                      }
-                      aggregationControl={
-                        !frozenColumns?.has(field) ? (
-                          <>
-                            <InlineDisplayPicker
-                              field={field}
-                              value={localShowAs[field] ?? "raw"}
-                              onChange={handleShowAsChange}
-                              portalTarget={containerRef.current}
-                              testIdPrefix="settings-display"
-                            />
-                            <InlineAggPicker
-                              field={field}
-                              value={localAgg?.[field] ?? "sum"}
-                              onChange={handleAggChange}
-                              portalTarget={containerRef.current}
-                              triggerVariant="chevron"
-                            />
-                          </>
-                        ) : undefined
-                      }
-                      onRemove={(f) => removeFromZone(f, "values")}
-                      menuItems={[]}
-                    />
-                  );
-                })
-              )}
-            </SortableContext>
-          </DropZone>
-          <button
-            type="button"
-            className={styles.addMeasureBtn}
-            onClick={openCreateSynthetic}
-            data-testid="settings-add-synthetic"
-          >
-            + Add measure
-          </button>
-
-          {/* Synthetic builder */}
-          {synState.editing && (
-            <div
-              className={styles.syntheticBuilder}
-              data-testid="settings-synthetic-builder"
-            >
-              <div className={styles.builderField}>
-                <span className={styles.builderFieldLabel}>Name</span>
-                <input
-                  className={styles.builderInput}
-                  value={synState.label}
-                  onChange={(e) =>
-                    setSynState((s) => ({
-                      ...s,
-                      label: e.target.value,
-                      error: null,
-                    }))
-                  }
-                />
-              </div>
-              <div className={styles.builderField}>
-                <span className={styles.builderFieldLabel}>Operation</span>
-                <BuilderSelect
-                  testId="settings-synthetic-operation"
-                  ariaLabel="Synthetic measure operation"
-                  value={synState.operation}
-                  options={SYNTHETIC_OPERATION_OPTIONS}
-                  onChange={(operation) =>
-                    setSynState((s) => ({
-                      ...s,
-                      operation,
-                    }))
-                  }
-                  portalTarget={containerRef.current}
-                />
-                {synState.operation !== "formula" &&
-                  synState.numerator &&
-                  synState.denominator && (
-                    <div className={styles.formulaHint}>{formulaPreview}</div>
-                  )}
-              </div>
-              {synState.operation === "formula" ? (
-                <div
-                  className={`${styles.builderField} ${styles.formulaSection}`}
-                >
-                  <span className={styles.formulaLabelRow}>
-                    <span className={styles.builderFieldLabel}>Formula</span>
-                    <FormulaHelpTooltip />
-                  </span>
-                  <span className={styles.formulaSubtitle}>
-                    Wrap field names in quotes. Fields use their configured
-                    aggregation (default: Sum).
-                  </span>
-                  <FormulaFieldHints
-                    formula={synState.formula}
-                    numericColumns={allNumeric}
-                    onInsertField={(field) =>
-                      setSynState((s) => ({
-                        ...s,
-                        formula: s.formula + `"${field}"`,
-                        error: null,
-                      }))
-                    }
-                  />
-                  <textarea
-                    className={`${styles.builderInput} ${styles.formulaTextarea}`}
-                    value={synState.formula}
-                    placeholder={'e.g. "Revenue" / "Cost"'}
-                    rows={3}
-                    data-testid="settings-synthetic-formula"
-                    onChange={(e) =>
-                      setSynState((s) => ({
-                        ...s,
-                        formula: e.target.value,
-                        error: null,
-                      }))
-                    }
-                  />
-                </div>
-              ) : (
-                <>
-                  <div className={styles.builderField}>
-                    <span className={styles.builderFieldLabel}>Measure A</span>
-                    <BuilderSelect
-                      testId="settings-synthetic-numerator"
-                      ariaLabel="Synthetic measure numerator"
-                      value={synState.numerator}
-                      options={allNumeric.map((c) => ({
-                        value: c,
-                        label: c,
-                      }))}
-                      onChange={(numerator) =>
-                        setSynState((s) => ({ ...s, numerator }))
-                      }
-                      portalTarget={containerRef.current}
-                    />
-                  </div>
-                  <div className={styles.builderField}>
-                    <span className={styles.builderFieldLabel}>Measure B</span>
-                    <BuilderSelect
-                      testId="settings-synthetic-denominator"
-                      ariaLabel="Synthetic measure denominator"
-                      value={synState.denominator}
-                      options={allNumeric.map((c) => ({
-                        value: c,
-                        label: c,
-                      }))}
-                      onChange={(denominator) =>
-                        setSynState((s) => ({ ...s, denominator }))
-                      }
-                      portalTarget={containerRef.current}
-                    />
-                  </div>
-                </>
-              )}
-              <div className={styles.builderField}>
-                <span className={styles.builderFieldLabel}>
-                  Format (optional)
-                </span>
-                <div className={styles.formatPresets}>
-                  {SYNTHETIC_FORMAT_PRESETS.map((preset) => (
-                    <button
-                      key={preset.value}
-                      type="button"
-                      className={`${styles.formatPresetBtn} ${synState.format.trim() === preset.value ? styles.formatPresetBtnActive : ""}`}
-                      onClick={() =>
-                        setSynState((s) => ({
-                          ...s,
-                          format: preset.value,
-                          error: null,
-                        }))
-                      }
-                    >
-                      {preset.label}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  className={styles.builderInput}
-                  value={synState.format}
-                  placeholder="e.g. .1%, $,.0f, ,.2f"
-                  onChange={(e) =>
-                    setSynState((s) => ({
-                      ...s,
-                      format: e.target.value,
-                      error: null,
-                    }))
-                  }
-                />
-                {trimmedFormat && (
-                  <div className={styles.formatPreview}>
-                    {hasValidFormatPreview
-                      ? `Example: ${formatWithPattern(formatPreviewSample, trimmedFormat)}`
-                      : "Example unavailable (invalid format pattern)"}
-                  </div>
-                )}
-              </div>
-              {synState.error && (
-                <div className={styles.builderError}>{synState.error}</div>
-              )}
-              <div className={styles.builderActions}>
-                <button
-                  type="button"
-                  className={styles.builderBtn}
-                  onClick={() => setSynState(initialSyntheticState)}
-                  data-testid="settings-synthetic-cancel"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  className={`${styles.builderBtn} ${styles.builderBtnPrimary}`}
-                  onClick={saveSynthetic}
-                  data-testid="settings-synthetic-save"
-                >
-                  Save
-                </button>
-              </div>
-            </div>
-          )}
-
-          <DragOverlay dropAnimation={null}>
-            {dragOverlay ? (
-              dragOverlay.zone === "synthetic" ? (
-                <span
-                  className={`${styles.syntheticChip} ${styles.dragOverlayChip}`}
-                >
-                  <GripDotsIcon />
-                  <span className={styles.syntheticIcon}>fx</span>
-                  {dragOverlay.field}
-                </span>
-              ) : (
-                <span
-                  className={`${dragOverlay.zone ? styles.zoneChip : styles.availableChip} ${styles.dragOverlayChip}`}
-                >
-                  <GripDotsIcon />
-                  {dragOverlay.field}
-                </span>
-              )
-            ) : null}
-          </DragOverlay>
-        </DndContext>
-
-        {/* Layout section — structural controls for row and values axes */}
-        {(localRows.length > 0 || localVals.length >= 1) && (
-          <>
-            <span className={styles.sectionTitle} style={{ marginTop: 0 }}>
-              Table Layout
-            </span>
-            <div className={styles.layoutGrid}>
-              {localRows.length > 0 && (
-                <div
-                  className={styles.layoutRow}
-                  data-testid="settings-row-layout"
-                >
-                  <span className={styles.rowLayoutLabel}>
-                    Row orientation:
-                  </span>
-                  <div
-                    className={styles.segmentedControl}
-                    role="group"
-                    aria-label="Row layout"
-                  >
-                    {ROW_LAYOUT_OPTIONS.map((option) => {
-                      const isActive = localRowLayout === option.value;
-                      return (
-                        <button
-                          key={option.value}
-                          type="button"
-                          className={`${styles.segmentedOption} ${isActive ? styles.segmentedOptionActive : ""}`}
-                          aria-pressed={isActive}
-                          onClick={() => handleRowLayoutChange(option.value)}
-                          data-testid={`settings-row-layout-${option.value}`}
-                        >
-                          {option.label}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
-              {localVals.length >= 1 &&
-                (() => {
-                  const hasPeriodMode = Object.values(localShowAs).some((m) =>
-                    isPeriodComparisonMode(m),
-                  );
-                  // Mirror Python validation: block when temporal hierarchy is active.
-                  // Two ways a temporal axis can be active (each independently):
-                  //   1. An axis field has an explicit date_grains entry (regardless of
-                  //      auto_date_hierarchy setting).
-                  //   2. auto_date_hierarchy is enabled AND a date/datetime field is on an
-                  //      axis (detected via columnTypes when pivotData is available).
-                  const axisFields = [...localRows, ...localCols];
-                  const columnTypes = pivotData?.getColumnTypes();
-                  const hasTemporalAxis = axisFields.some(
-                    (f) =>
-                      config.date_grains?.[f] !== undefined ||
-                      (config.auto_date_hierarchy !== false &&
-                        (columnTypes?.get(f) === "date" ||
-                          columnTypes?.get(f) === "datetime")),
-                  );
-                  const isDisabled = hasPeriodMode || hasTemporalAxis;
-                  const disabledReason = hasPeriodMode
-                    ? "Incompatible with period comparison show values as modes"
-                    : hasTemporalAxis
-                      ? "Incompatible with active temporal hierarchy on rows/columns"
-                      : undefined;
-                  return (
-                    <div
-                      className={styles.layoutRow}
-                      data-testid="settings-values-axis"
-                      title={disabledReason}
-                    >
-                      <span className={styles.rowLayoutLabel}>
-                        Values axis:
-                      </span>
-                      <div
-                        className={`${styles.segmentedControl} ${isDisabled ? styles.segmentedControlDisabled : ""}`}
-                        role="group"
-                        aria-label="Values axis placement"
-                      >
-                        {(
-                          [
-                            { value: "columns", label: "Columns" },
-                            { value: "rows", label: "Rows" },
-                          ] as const
-                        ).map((option) => {
-                          const isActive = localValuesAxis === option.value;
-                          return (
-                            <button
-                              key={option.value}
-                              type="button"
-                              className={`${styles.segmentedOption} ${isActive ? styles.segmentedOptionActive : ""}`}
-                              aria-pressed={isActive}
-                              disabled={isDisabled}
-                              onClick={() =>
-                                !isDisabled && setValuesAxisDirect(option.value)
-                              }
-                              data-testid={`settings-values-axis-${option.value}`}
-                            >
-                              {option.label}
-                            </button>
-                          );
-                        })}
-                      </div>
-                      {disabledReason && (
-                        <span className={styles.layoutIncompatible}>
-                          (incompatible)
-                        </span>
-                      )}
-                    </div>
-                  );
-                })()}
-            </div>
-          </>
-        )}
-
-        {/* Display toggles */}
-        <span className={styles.sectionTitle} style={{ marginTop: 0 }}>
-          Display
+        {/* Available Fields */}
+        <span className={styles.sectionTitle}>Available Fields</span>
+        <span className={styles.sectionHint}>
+          Drag fields to a zone below, or click to add
         </span>
-        <div className={styles.displayGrid}>
-          <label
-            className={styles.checkboxLabel}
-            data-testid="settings-row-totals"
-            title={
-              rowTotalsDisabled
-                ? "Requires at least one column dimension"
-                : undefined
-            }
-          >
+        {showFieldSearch && (
+          <div className={styles.fieldSearchWrapper}>
             <input
-              ref={(el) => {
-                if (el) el.indeterminate = rowTotalsIndeterminate;
-              }}
-              type="checkbox"
-              checked={showRowTotals}
-              onChange={toggleRowTotals}
-              disabled={rowTotalsDisabled}
+              type="text"
+              className={styles.fieldSearchInput}
+              placeholder="Search fields..."
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              data-testid="settings-field-search"
             />
-            <span>Row Totals</span>
-          </label>
-          <label
-            className={styles.checkboxLabel}
-            data-testid="settings-col-totals"
-            title={
-              colTotalsDisabled
-                ? "Requires at least one row dimension"
-                : undefined
-            }
-          >
-            <input
-              ref={(el) => {
-                if (el) el.indeterminate = colTotalsIndeterminate;
-              }}
-              type="checkbox"
-              checked={showColTotals}
-              onChange={toggleColTotals}
-              disabled={colTotalsDisabled}
-            />
-            <span>Column Totals</span>
-          </label>
-          {localRows.length >= 2 && (
-            <label
-              className={styles.checkboxLabel}
-              data-testid="settings-subtotals"
-            >
-              <input
-                ref={(el) => {
-                  if (el) el.indeterminate = subtotalsIndeterminate;
+          </div>
+        )}
+        <div ref={availChipsRef} className={styles.availableFieldsChips}>
+          {filteredAvailable.length === 0 ? (
+            <span className={styles.noFields}>
+              {searchQuery ? "No matching fields" : "No fields available"}
+            </span>
+          ) : (
+            filteredAvailable.map((f) => (
+              <DraggableAvailableChip
+                key={f}
+                field={f}
+                displayLabel={getRenderedValueLabel(config, f)}
+                onToggleMenu={() => {
+                  if (getAvailableChipMenu(f).length === 0) return;
+                  openAddMenu(f);
                 }}
-                type="checkbox"
-                checked={
-                  localRowLayout === "hierarchy" ? true : subtotalsChecked
+                isAssigned={
+                  localRows.includes(f) ||
+                  localCols.includes(f) ||
+                  localVals.includes(f) ||
+                  localFilterFields.includes(f)
                 }
-                onChange={toggleSubtotals}
-                disabled={localRowLayout === "hierarchy"}
+                chipRef={(el) => {
+                  if (el) availChipRefs.current.set(f, el);
+                  else availChipRefs.current.delete(f);
+                }}
               />
-              <span>
-                {localRowLayout === "hierarchy"
-                  ? "Subtotals (always on in hierarchy)"
-                  : "Subtotals"}
-              </span>
-            </label>
-          )}
-          {localRows.length >= 2 && (
-            <label
-              className={styles.checkboxLabel}
-              data-testid="settings-repeat-labels"
-            >
-              <input
-                type="checkbox"
-                checked={localRepeatLabels}
-                onChange={toggleRepeatLabels}
-                disabled={localRowLayout === "hierarchy"}
-              />
-              <span>Repeat Labels</span>
-            </label>
-          )}
-          {showStickyToggle && (
-            <label
-              className={styles.checkboxLabel}
-              data-testid="settings-sticky-headers"
-            >
-              <input
-                type="checkbox"
-                checked={localStickyHeaders}
-                onChange={toggleStickyHeaders}
-              />
-              <span>Sticky Headers</span>
-            </label>
+            ))
           )}
         </div>
 
-        {/* Read-only display of active analytical filters (set via column header menus). */}
-        {((config.top_n_filters ?? []).length > 0 ||
-          (config.value_filters ?? []).length > 0) && (
-          <div data-testid="settings-analytical-filters">
-            <span className={styles.sectionTitle}>Analytical Filters</span>
+        {/* Portaled add-menu for available field chips */}
+        {addMenuField &&
+          addMenuPos &&
+          containerRef.current &&
+          createPortal(
             <div
+              ref={addMenuRef}
+              className={styles.addMenu}
               style={{
-                fontSize: 11,
-                color: "var(--st-text-color)",
-                opacity: 0.6,
-                marginBottom: 4,
-                marginTop: 2,
+                position: "absolute",
+                top: addMenuPos.top,
+                left: addMenuPos.left,
+                zIndex: 50,
               }}
+              onMouseDown={(e) => e.stopPropagation()}
             >
-              Set via column header menus. Totals include all data.
+              {getAvailableChipMenu(addMenuField).map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className={styles.addMenuItem}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    item.action();
+                    setAddMenuField(null);
+                  }}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>,
+            containerRef.current,
+          )}
+
+        {/* Filters zone */}
+        <span className={styles.sectionTitle}>Filters</span>
+        <DropZone
+          zoneId="filters"
+          isActive={dragActiveZone === "filters" && !dragActiveZoneInvalid}
+          isInvalid={dragActiveZone === "filters" && dragActiveZoneInvalid}
+        >
+          <SortableContext
+            items={localFilterFields.map((f) => makeZoneItemId("filters", f))}
+            strategy={horizontalListSortingStrategy}
+          >
+            {localFilterFields.length === 0 ? (
+              <span className={styles.zoneEmpty}>Drop fields here</span>
+            ) : (
+              localFilterFields.map((field) => (
+                <FilterZoneChip
+                  key={field}
+                  id={makeZoneItemId("filters", field)}
+                  field={field}
+                  displayLabel={getDimensionLabel(config, field)}
+                  filter={localFilters[field]}
+                  uniqueValues={
+                    filterFieldValues?.[field] ??
+                    pivotData?.getUniqueValues(field) ??
+                    []
+                  }
+                  onFilterChange={handleLocalFilterChange}
+                  onRemove={removeFromFilterZone}
+                  portalTarget={pickerPortalTarget ?? containerRef.current}
+                />
+              ))
+            )}
+          </SortableContext>
+        </DropZone>
+
+        {/* Rows zone */}
+        <span className={styles.sectionTitle}>Rows</span>
+        <DropZone
+          zoneId="rows"
+          isActive={dragActiveZone === "rows" && !dragActiveZoneInvalid}
+          isInvalid={dragActiveZone === "rows" && dragActiveZoneInvalid}
+        >
+          <SortableContext
+            items={rowSortableIds}
+            strategy={horizontalListSortingStrategy}
+          >
+            {localRows.length === 0 ? (
+              <span className={styles.zoneEmpty}>Drop fields here</span>
+            ) : (
+              localRows.map((field) => {
+                const gc = (config.member_groups ?? []).filter(
+                  (g) => g.field === field,
+                ).length;
+                return (
+                  <ZoneChip
+                    key={field}
+                    id={makeZoneItemId("rows", field)}
+                    zone="rows"
+                    field={field}
+                    displayLabel={getDimensionLabel(config, field)}
+                    isFrozen={frozenColumns?.has(field)}
+                    onRemove={(f) => removeFromZone(f, "rows")}
+                    menuItems={[]}
+                    groupCount={gc}
+                    onOpenGroupManager={
+                      onOpenGroupManager && gc > 0
+                        ? () => onOpenGroupManager(field)
+                        : undefined
+                    }
+                  />
+                );
+              })
+            )}
+          </SortableContext>
+        </DropZone>
+
+        {/* Columns zone */}
+        <span className={styles.sectionTitle}>Columns</span>
+        <DropZone
+          zoneId="columns"
+          isActive={dragActiveZone === "columns" && !dragActiveZoneInvalid}
+          isInvalid={dragActiveZone === "columns" && dragActiveZoneInvalid}
+        >
+          <SortableContext
+            items={colSortableIds}
+            strategy={horizontalListSortingStrategy}
+          >
+            {localCols.length === 0 ? (
+              <span className={styles.zoneEmpty}>Drop fields here</span>
+            ) : (
+              localCols.map((field) => {
+                const gc = (config.member_groups ?? []).filter(
+                  (g) => g.field === field,
+                ).length;
+                return (
+                  <ZoneChip
+                    key={field}
+                    id={makeZoneItemId("columns", field)}
+                    zone="columns"
+                    field={field}
+                    displayLabel={getDimensionLabel(config, field)}
+                    isFrozen={frozenColumns?.has(field)}
+                    onRemove={(f) => removeFromZone(f, "columns")}
+                    menuItems={[]}
+                    groupCount={gc}
+                    onOpenGroupManager={
+                      onOpenGroupManager && gc > 0
+                        ? () => onOpenGroupManager(field)
+                        : undefined
+                    }
+                  />
+                );
+              })
+            )}
+          </SortableContext>
+        </DropZone>
+
+        {/* Values zone */}
+        <span className={styles.sectionTitle}>Values</span>
+        <DropZone
+          zoneId="values"
+          isActive={dragActiveZone === "values" && !dragActiveZoneInvalid}
+          isInvalid={dragActiveZone === "values" && dragActiveZoneInvalid}
+          invalidMessage="Only numeric fields can be added to Values"
+        >
+          <SortableContext
+            items={valSortableIds}
+            strategy={horizontalListSortingStrategy}
+          >
+            {localVals.length === 0 && localSynthetics.length === 0 ? (
+              <span className={styles.zoneEmpty}>Drop fields here</span>
+            ) : (
+              orderedValueMeasures.map((id) => {
+                if (syntheticIdSet.has(id)) {
+                  const measure = localSynthetics.find((m) => m.id === id);
+                  if (!measure) return null;
+                  return (
+                    <SortableSyntheticZoneChip
+                      key={`syn:${measure.id}`}
+                      id={`synthetic::${measure.id}`}
+                      syntheticId={measure.id}
+                      label={measure.label}
+                      onEdit={() => openEditSynthetic(measure)}
+                      onRemove={removeSynthetic}
+                    />
+                  );
+                }
+                const field = id;
+                return (
+                  <ZoneChip
+                    key={`fld:${field}`}
+                    id={makeZoneItemId("values", field)}
+                    zone="values"
+                    field={field}
+                    displayLabel={getRenderedValueLabel(config, field)}
+                    isFrozen={frozenColumns?.has(field)}
+                    isValues
+                    aggLabel={
+                      AGG_LABELS[localAgg?.[field] ?? "sum"]
+                        ? AGG_LABELS[localAgg?.[field] ?? "sum"].slice(0, 3)
+                        : "Sum"
+                    }
+                    aggregationControl={
+                      !frozenColumns?.has(field) ? (
+                        <>
+                          <InlineDisplayPicker
+                            field={field}
+                            value={localShowAs[field] ?? "raw"}
+                            onChange={handleShowAsChange}
+                            portalTarget={containerRef.current}
+                            testIdPrefix="settings-display"
+                          />
+                          <InlineAggPicker
+                            field={field}
+                            value={localAgg?.[field] ?? "sum"}
+                            onChange={handleAggChange}
+                            portalTarget={containerRef.current}
+                            triggerVariant="chevron"
+                          />
+                        </>
+                      ) : undefined
+                    }
+                    onRemove={(f) => removeFromZone(f, "values")}
+                    menuItems={[]}
+                  />
+                );
+              })
+            )}
+          </SortableContext>
+        </DropZone>
+        <button
+          type="button"
+          className={styles.addMeasureBtn}
+          onClick={openCreateSynthetic}
+          data-testid="settings-add-synthetic"
+        >
+          + Add measure
+        </button>
+
+        {/* Synthetic builder */}
+        {synState.editing && (
+          <div
+            className={styles.syntheticBuilder}
+            data-testid="settings-synthetic-builder"
+          >
+            <div className={styles.builderField}>
+              <span className={styles.builderFieldLabel}>Name</span>
+              <input
+                className={styles.builderInput}
+                value={synState.label}
+                onChange={(e) =>
+                  setSynState((s) => ({
+                    ...s,
+                    label: e.target.value,
+                    error: null,
+                  }))
+                }
+              />
             </div>
-            {(config.top_n_filters ?? []).map((f, i) => (
+            <div className={styles.builderField}>
+              <span className={styles.builderFieldLabel}>Operation</span>
+              <BuilderSelect
+                testId="settings-synthetic-operation"
+                ariaLabel="Synthetic measure operation"
+                value={synState.operation}
+                options={SYNTHETIC_OPERATION_OPTIONS}
+                onChange={(operation) =>
+                  setSynState((s) => ({
+                    ...s,
+                    operation,
+                  }))
+                }
+                portalTarget={containerRef.current}
+              />
+              {synState.operation !== "formula" &&
+                synState.numerator &&
+                synState.denominator && (
+                  <div className={styles.formulaHint}>{formulaPreview}</div>
+                )}
+            </div>
+            {synState.operation === "formula" ? (
               <div
-                key={`topn-${i}`}
-                style={{
-                  fontSize: 11,
-                  padding: "2px 6px",
-                  marginBottom: 2,
-                  borderRadius: 4,
-                  background:
-                    "color-mix(in srgb, var(--st-primary-color) 10%, transparent)",
-                  color: "var(--st-primary-color)",
-                }}
+                className={`${styles.builderField} ${styles.formulaSection}`}
               >
-                {f.direction === "top" ? "Top" : "Bottom"} {f.n} {f.field} by{" "}
-                {f.by}
-                {f.axis === "columns" ? " (cols)" : ""}
+                <span className={styles.formulaLabelRow}>
+                  <span className={styles.builderFieldLabel}>Formula</span>
+                  <FormulaHelpTooltip />
+                </span>
+                <span className={styles.formulaSubtitle}>
+                  Wrap field names in quotes. Fields use their configured
+                  aggregation (default: Sum).
+                </span>
+                <FormulaFieldHints
+                  formula={synState.formula}
+                  numericColumns={allNumeric}
+                  onInsertField={(field) =>
+                    setSynState((s) => ({
+                      ...s,
+                      formula: s.formula + `"${field}"`,
+                      error: null,
+                    }))
+                  }
+                />
+                <textarea
+                  className={`${styles.builderInput} ${styles.formulaTextarea}`}
+                  value={synState.formula}
+                  placeholder={'e.g. "Revenue" / "Cost"'}
+                  rows={3}
+                  data-testid="settings-synthetic-formula"
+                  onChange={(e) =>
+                    setSynState((s) => ({
+                      ...s,
+                      formula: e.target.value,
+                      error: null,
+                    }))
+                  }
+                />
               </div>
-            ))}
-            {(config.value_filters ?? []).map((f, i) => (
-              <div
-                key={`vf-${i}`}
-                style={{
-                  fontSize: 11,
-                  padding: "2px 6px",
-                  marginBottom: 2,
-                  borderRadius: 4,
-                  background:
-                    "color-mix(in srgb, var(--st-primary-color) 10%, transparent)",
-                  color: "var(--st-primary-color)",
-                }}
+            ) : (
+              <>
+                <div className={styles.builderField}>
+                  <span className={styles.builderFieldLabel}>Measure A</span>
+                  <BuilderSelect
+                    testId="settings-synthetic-numerator"
+                    ariaLabel="Synthetic measure numerator"
+                    value={synState.numerator}
+                    options={allNumeric.map((c) => ({
+                      value: c,
+                      label: c,
+                    }))}
+                    onChange={(numerator) =>
+                      setSynState((s) => ({ ...s, numerator }))
+                    }
+                    portalTarget={containerRef.current}
+                  />
+                </div>
+                <div className={styles.builderField}>
+                  <span className={styles.builderFieldLabel}>Measure B</span>
+                  <BuilderSelect
+                    testId="settings-synthetic-denominator"
+                    ariaLabel="Synthetic measure denominator"
+                    value={synState.denominator}
+                    options={allNumeric.map((c) => ({
+                      value: c,
+                      label: c,
+                    }))}
+                    onChange={(denominator) =>
+                      setSynState((s) => ({ ...s, denominator }))
+                    }
+                    portalTarget={containerRef.current}
+                  />
+                </div>
+              </>
+            )}
+            <div className={styles.builderField}>
+              <span className={styles.builderFieldLabel}>
+                Format (optional)
+              </span>
+              <div className={styles.formatPresets}>
+                {SYNTHETIC_FORMAT_PRESETS.map((preset) => (
+                  <button
+                    key={preset.value}
+                    type="button"
+                    className={`${styles.formatPresetBtn} ${synState.format.trim() === preset.value ? styles.formatPresetBtnActive : ""}`}
+                    onClick={() =>
+                      setSynState((s) => ({
+                        ...s,
+                        format: preset.value,
+                        error: null,
+                      }))
+                    }
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+              <input
+                className={styles.builderInput}
+                value={synState.format}
+                placeholder="e.g. .1%, $,.0f, ,.2f"
+                onChange={(e) =>
+                  setSynState((s) => ({
+                    ...s,
+                    format: e.target.value,
+                    error: null,
+                  }))
+                }
+              />
+              {trimmedFormat && (
+                <div className={styles.formatPreview}>
+                  {hasValidFormatPreview
+                    ? `Example: ${formatWithPattern(formatPreviewSample, trimmedFormat)}`
+                    : "Example unavailable (invalid format pattern)"}
+                </div>
+              )}
+            </div>
+            {synState.error && (
+              <div className={styles.builderError}>{synState.error}</div>
+            )}
+            <div className={styles.builderActions}>
+              <button
+                type="button"
+                className={styles.builderBtn}
+                onClick={() => setSynState(initialSyntheticState)}
+                data-testid="settings-synthetic-cancel"
               >
-                {f.field} · {f.by} {f.operator} {f.value}
-                {f.operator === "between" && f.value2 !== undefined
-                  ? ` – ${f.value2}`
-                  : ""}
-                {f.axis === "columns" ? " (cols)" : ""}
-              </div>
-            ))}
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`${styles.builderBtn} ${styles.builderBtnPrimary}`}
+                onClick={saveSynthetic}
+                data-testid="settings-synthetic-save"
+              >
+                Save
+              </button>
+            </div>
           </div>
         )}
 
-        {!synState.editing && (
-          <div className={styles.footer}>
+        <DragOverlay dropAnimation={null}>
+          {dragOverlay ? (
+            dragOverlay.zone === "synthetic" ? (
+              <span
+                className={`${styles.syntheticChip} ${styles.dragOverlayChip}`}
+              >
+                <GripDotsIcon />
+                <span className={styles.syntheticIcon}>fx</span>
+                {dragOverlay.field}
+              </span>
+            ) : (
+              <span
+                className={`${dragOverlay.zone ? styles.zoneChip : styles.availableChip} ${styles.dragOverlayChip}`}
+              >
+                <GripDotsIcon />
+                {dragOverlay.field}
+              </span>
+            )
+          ) : null}
+        </DragOverlay>
+      </DndContext>
+
+      {/* Layout section — structural controls for row and values axes */}
+      {(localRows.length > 0 || localVals.length >= 1) && (
+        <>
+          <span className={styles.sectionTitle} style={{ marginTop: 0 }}>
+            Table Layout
+          </span>
+          <div className={styles.layoutGrid}>
+            {localRows.length > 0 && (
+              <div
+                className={styles.layoutRow}
+                data-testid="settings-row-layout"
+              >
+                <span className={styles.rowLayoutLabel}>Row orientation:</span>
+                <div
+                  className={styles.segmentedControl}
+                  role="group"
+                  aria-label="Row layout"
+                >
+                  {ROW_LAYOUT_OPTIONS.map((option) => {
+                    const isActive = localRowLayout === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        className={`${styles.segmentedOption} ${isActive ? styles.segmentedOptionActive : ""}`}
+                        aria-pressed={isActive}
+                        onClick={() => handleRowLayoutChange(option.value)}
+                        data-testid={`settings-row-layout-${option.value}`}
+                      >
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+            {localVals.length >= 1 &&
+              (() => {
+                const hasPeriodMode = Object.values(localShowAs).some((m) =>
+                  isPeriodComparisonMode(m),
+                );
+                // Mirror Python validation: block when temporal hierarchy is active.
+                // Two ways a temporal axis can be active (each independently):
+                //   1. An axis field has an explicit date_grains entry (regardless of
+                //      auto_date_hierarchy setting).
+                //   2. auto_date_hierarchy is enabled AND a date/datetime field is on an
+                //      axis (detected via columnTypes when pivotData is available).
+                const axisFields = [...localRows, ...localCols];
+                const columnTypes = pivotData?.getColumnTypes();
+                const hasTemporalAxis = axisFields.some(
+                  (f) =>
+                    config.date_grains?.[f] !== undefined ||
+                    (config.auto_date_hierarchy !== false &&
+                      (columnTypes?.get(f) === "date" ||
+                        columnTypes?.get(f) === "datetime")),
+                );
+                const isDisabled = hasPeriodMode || hasTemporalAxis;
+                const disabledReason = hasPeriodMode
+                  ? "Incompatible with period comparison show values as modes"
+                  : hasTemporalAxis
+                    ? "Incompatible with active temporal hierarchy on rows/columns"
+                    : undefined;
+                return (
+                  <div
+                    className={styles.layoutRow}
+                    data-testid="settings-values-axis"
+                    title={disabledReason}
+                  >
+                    <span className={styles.rowLayoutLabel}>Values axis:</span>
+                    <div
+                      className={`${styles.segmentedControl} ${isDisabled ? styles.segmentedControlDisabled : ""}`}
+                      role="group"
+                      aria-label="Values axis placement"
+                    >
+                      {(
+                        [
+                          { value: "columns", label: "Columns" },
+                          { value: "rows", label: "Rows" },
+                        ] as const
+                      ).map((option) => {
+                        const isActive = localValuesAxis === option.value;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            className={`${styles.segmentedOption} ${isActive ? styles.segmentedOptionActive : ""}`}
+                            aria-pressed={isActive}
+                            disabled={isDisabled}
+                            onClick={() =>
+                              !isDisabled && setValuesAxisDirect(option.value)
+                            }
+                            data-testid={`settings-values-axis-${option.value}`}
+                          >
+                            {option.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {disabledReason && (
+                      <span className={styles.layoutIncompatible}>
+                        (incompatible)
+                      </span>
+                    )}
+                  </div>
+                );
+              })()}
+          </div>
+        </>
+      )}
+
+      {/* Display toggles */}
+      <span className={styles.sectionTitle} style={{ marginTop: 0 }}>
+        Display
+      </span>
+      <div className={styles.displayGrid}>
+        <label
+          className={styles.checkboxLabel}
+          data-testid="settings-row-totals"
+          title={
+            rowTotalsDisabled
+              ? "Requires at least one column dimension"
+              : undefined
+          }
+        >
+          <input
+            ref={(el) => {
+              if (el) el.indeterminate = rowTotalsIndeterminate;
+            }}
+            type="checkbox"
+            checked={showRowTotals}
+            onChange={toggleRowTotals}
+            disabled={rowTotalsDisabled}
+          />
+          <span>Row Totals</span>
+        </label>
+        <label
+          className={styles.checkboxLabel}
+          data-testid="settings-col-totals"
+          title={
+            colTotalsDisabled
+              ? "Requires at least one row dimension"
+              : undefined
+          }
+        >
+          <input
+            ref={(el) => {
+              if (el) el.indeterminate = colTotalsIndeterminate;
+            }}
+            type="checkbox"
+            checked={showColTotals}
+            onChange={toggleColTotals}
+            disabled={colTotalsDisabled}
+          />
+          <span>Column Totals</span>
+        </label>
+        {localRows.length >= 2 && (
+          <label
+            className={styles.checkboxLabel}
+            data-testid="settings-subtotals"
+          >
+            <input
+              ref={(el) => {
+                if (el) el.indeterminate = subtotalsIndeterminate;
+              }}
+              type="checkbox"
+              checked={localRowLayout === "hierarchy" ? true : subtotalsChecked}
+              onChange={toggleSubtotals}
+              disabled={localRowLayout === "hierarchy"}
+            />
+            <span>
+              {localRowLayout === "hierarchy"
+                ? "Subtotals (always on in hierarchy)"
+                : "Subtotals"}
+            </span>
+          </label>
+        )}
+        {localRows.length >= 2 && (
+          <label
+            className={styles.checkboxLabel}
+            data-testid="settings-repeat-labels"
+          >
+            <input
+              type="checkbox"
+              checked={localRepeatLabels}
+              onChange={toggleRepeatLabels}
+              disabled={localRowLayout === "hierarchy"}
+            />
+            <span>Repeat Labels</span>
+          </label>
+        )}
+        {showStickyToggle && (
+          <label
+            className={styles.checkboxLabel}
+            data-testid="settings-sticky-headers"
+          >
+            <input
+              type="checkbox"
+              checked={localStickyHeaders}
+              onChange={toggleStickyHeaders}
+            />
+            <span>Sticky Headers</span>
+          </label>
+        )}
+      </div>
+
+      {/* Read-only display of active analytical filters (set via column header menus). */}
+      {((config.top_n_filters ?? []).length > 0 ||
+        (config.value_filters ?? []).length > 0) && (
+        <div data-testid="settings-analytical-filters">
+          <span className={styles.sectionTitle}>Analytical Filters</span>
+          <div
+            style={{
+              fontSize: 11,
+              color: "var(--st-text-color)",
+              opacity: 0.6,
+              marginBottom: 4,
+              marginTop: 2,
+            }}
+          >
+            Set via column header menus. Totals include all data.
+          </div>
+          {(config.top_n_filters ?? []).map((f, i) => (
+            <div
+              key={`topn-${i}`}
+              style={{
+                fontSize: 11,
+                padding: "2px 6px",
+                marginBottom: 2,
+                borderRadius: 4,
+                background:
+                  "color-mix(in srgb, var(--st-primary-color) 10%, transparent)",
+                color: "var(--st-primary-color)",
+              }}
+            >
+              {f.direction === "top" ? "Top" : "Bottom"} {f.n} {f.field} by{" "}
+              {f.by}
+              {f.axis === "columns" ? " (cols)" : ""}
+            </div>
+          ))}
+          {(config.value_filters ?? []).map((f, i) => (
+            <div
+              key={`vf-${i}`}
+              style={{
+                fontSize: 11,
+                padding: "2px 6px",
+                marginBottom: 2,
+                borderRadius: 4,
+                background:
+                  "color-mix(in srgb, var(--st-primary-color) 10%, transparent)",
+                color: "var(--st-primary-color)",
+              }}
+            >
+              {f.field} · {f.by} {f.operator} {f.value}
+              {f.operator === "between" && f.value2 !== undefined
+                ? ` – ${f.value2}`
+                : ""}
+              {f.axis === "columns" ? " (cols)" : ""}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {!synState.editing && (
+        <div className={styles.footer}>
+          {isDocked ? (
+            <button
+              type="button"
+              className={styles.cancelBtn}
+              onClick={resetLocalState}
+              disabled={!hasChanges}
+              data-testid="settings-reset"
+            >
+              Reset
+            </button>
+          ) : (
             <button
               type="button"
               className={styles.cancelBtn}
@@ -3864,19 +4017,19 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
             >
               Cancel
             </button>
-            <button
-              type="button"
-              className={styles.applyBtn}
-              onClick={handleApply}
-              disabled={!hasChanges}
-              data-testid="settings-apply"
-            >
-              Apply
-            </button>
-          </div>
-        )}
-      </div>
-    </div>
+          )}
+          <button
+            type="button"
+            className={styles.applyBtn}
+            onClick={handleApply}
+            disabled={!hasChanges}
+            data-testid="settings-apply"
+          >
+            Apply
+          </button>
+        </div>
+      )}
+    </>,
   );
 };
 
