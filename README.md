@@ -1242,7 +1242,7 @@ Controls how pivot aggregation is performed for large datasets. By default (`"au
 
 | Mode | Value | Description |
 |------|-------|-------------|
-| Auto | `"auto"` | Client-side unless any of three independent thresholds are exceeded (default) |
+| Auto | `"auto"` | Client-side unless any of four independent thresholds are met (default) |
 | Client Only | `"client_only"` | Always send raw rows to the frontend |
 | Threshold Hybrid | `"threshold_hybrid"` | Force server-side pre-aggregation when the config is compatible |
 
@@ -1272,6 +1272,23 @@ Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:pa
 - Synthetic measures (including formulas) evaluate client-side in hybrid mode — source fields are aggregated locally while hybrid pre-computed totals are used for regular fields.
 
 `row_layout` is supported in both execution paths. Switching between `table` and `hierarchy` does not by itself force a fallback out of `threshold_hybrid`.
+
+#### Client-side performance
+
+When rows are aggregated in the browser (`"client_only"`, or `"auto"` below the thresholds above), two optimizations keep large datasets responsive. Neither needs configuration, and neither changes results.
+
+- **Dictionary-encoded string columns.** For DataFrames of 10,000+ rows, string columns with at most one distinct value per two rows (dimensions such as region, department or product) are sent as Arrow dictionary columns, the same encoding pandas `category` columns use. The browser decodes each distinct value once instead of once per row, and the payload is smaller. Your DataFrame is not modified; values, nulls, empty strings and column types are unchanged. Columns that are already `category` are sent as-is.
+- **Subtotals from leaf cells.** Row, column-group and cross subtotals are built from the leaf cells recorded while aggregating, instead of a second pass over every row. Rows are still replayed in their original order, so `first`, `last`, `median` and `percentile_90` subtotals are unaffected.
+
+Measured on the 200,000-row dimension hierarchy demo (`streamlit_hierarchy_demo.py`, 85 org units × 3 years, subtotals on), forced to `"client_only"`:
+
+| | Before | After |
+|---|---|---|
+| Pivot computation | ~1,200 ms | ~640 ms |
+| Render (with subtotals) | ~720–900 ms | ~130 ms |
+| Payload sent to the browser | 24.6 MB | 5.9 MB |
+
+The same table in `"auto"` mode is pre-aggregated on the server by the row-reduction check (about 6 ms computation, 85 ms render). If you force `"client_only"` on very large data, the remaining cost is proportional to the number of rows; filter with `source_filters` or let `"auto"` pre-aggregate.
 
 #### Frontend rendering budget
 
