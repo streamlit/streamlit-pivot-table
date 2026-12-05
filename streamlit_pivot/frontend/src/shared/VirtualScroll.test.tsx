@@ -378,4 +378,37 @@ describe("VirtualScroll - variable column widths (prefix-sum)", () => {
     expect(lastCall[0]).toBe(0);
     expect(lastCall[1]).toBeGreaterThan(0);
   });
+
+  it("places the totals row after the rows instead of over the first row", () => {
+    render(
+      <VirtualScroll
+        totalRows={3}
+        totalColumns={2}
+        rowHeight={30}
+        columnWidth={100}
+        containerHeight={400}
+        headerHeight={30}
+        renderRow={(i) => (
+          <tr key={i}>
+            <td>row {i}</td>
+          </tr>
+        )}
+        renderHeader={() => [
+          <tr key="h">
+            <th>h</th>
+          </tr>,
+        ]}
+        renderTotalsRow={() => (
+          <tr>
+            <td>total</td>
+          </tr>
+        )}
+      />,
+    );
+    const spacer = screen.getByTestId("virtual-scroll-totals-spacer");
+    expect(spacer.style.height).toBe("90px");
+    expect(spacer.nextElementSibling).toBe(
+      screen.getByTestId("virtual-scroll-totals"),
+    );
+  });
 });

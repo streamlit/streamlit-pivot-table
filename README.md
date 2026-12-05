@@ -57,6 +57,7 @@ Returns a `PivotTableResult` dict containing the current `config` state and opti
 | `rows` | `list[str] \| None` | `None` | Column names to use as row dimensions. |
 | `columns` | `list[str] \| None` | `None` | Column names to use as column dimensions. |
 | `values` | `list[str] \| None` | `None` | Column names to aggregate as measures. |
+| `hierarchies` | `dict[str, list[str]] \| None` | `None` | Named dimension hierarchies, e.g. `{"Org": ["org_level1", "org_level2", "org_level3"]}`. A hierarchy name can be used in `rows` or `columns` in place of its levels and appears in the UI as a single draggable field that drills down one node at a time. See [Dimension Hierarchies](#dimension-hierarchies). |
 | `synthetic_measures` | `list[dict] \| None` | `None` | Derived measures computed from source-field sums (for example, ratio of sums). See [Synthetic Measures](#synthetic-measures-v1). |
 | `aggregation` | `str \| dict[str, str]` | `"sum"` | Aggregation setting for raw value fields. A single string applies to every raw measure; a dict enables per-measure aggregation. See [Aggregation Functions](#aggregation-functions). |
 | `auto_date_hierarchy` | `bool` | `True` | Auto-group typed date/datetime fields placed on rows or columns. Default grain is adaptive based on the source data's date range (year for >2 years, quarter for >1 year, month for >2 months, day for shorter ranges). |
@@ -104,7 +105,7 @@ Returns a `PivotTableResult` dict containing the current `config` state and opti
 | `height` | `int \| None` | `None` | **Deprecated.** Kept for backwards compatibility — when provided, it is treated as `max_height`. Use `max_height` in new code. |
 | `max_height` | `int` | `500` | Maximum auto-size height in pixels. Table becomes scrollable when content exceeds this. |
 | `sticky_headers` | `bool` | `True` | Column headers stick to the top of the scroll container. |
-| `row_layout` | `"table" \| "hierarchy"` | `"table"` | Controls how row dimensions are rendered. `"table"` uses separate row-header columns, while `"hierarchy"` renders a single indented tree column with breadcrumb-level controls. Passing `"hierarchy"` with no explicit `show_subtotals` automatically enables subtotals for all grouping levels. See [Row Layout Modes](#row-layout-modes). |
+| `row_layout` | `"table" \| "hierarchy" \| None` | `None` | Controls how row dimensions are rendered. `None` means `"hierarchy"` when a [dimension hierarchy](#dimension-hierarchies) is on `rows`, otherwise `"table"`. `"table"` uses separate row-header columns, while `"hierarchy"` renders a single indented tree column with breadcrumb-level controls. Passing `"hierarchy"` with no explicit `show_subtotals` automatically enables subtotals for all grouping levels. See [Row Layout Modes](#row-layout-modes). |
 | `collapse_row_groups` | `bool` | `False` | Start with all top-level row groups collapsed (same as clicking **Collapse All** in the toolbar). Users can expand interactively; persisted state is restored on reruns as normal. No effect when fewer than 2 row dimensions are present or when collapsible groups do not exist (`show_subtotals=False` and `row_layout` is not `"hierarchy"`). |
 
 #### Interactivity and Callbacks
@@ -501,6 +502,37 @@ Behavior notes:
 - Export parity is preserved. CSV, TSV, clipboard, and XLSX outputs follow the selected row layout, including hierarchy indentation.
 - Execution-mode parity is also preserved. `row_layout` works in both `client_only` and `threshold_hybrid`; the layout mostly affects rendering, not whether hybrid execution is allowed.
 - **Start collapsed:** pass `collapse_row_groups=True` to render the tree with all groups folded on first load. Users can expand interactively, and the toolbar **Expand All** / **Collapse All** buttons work normally. This also applies to `row_layout="table"` with `show_subtotals=True`.
+
+### Dimension Hierarchies
+
+A dimension hierarchy groups several level columns, such as an organization's `org_level1 > org_level2 > org_level3`, under one name. Users place the whole hierarchy with a single chip, then drill down node by node by expanding the parent they're interested in. They don't need to drag each level to Rows separately.
+
+```python
+st_pivot_table(
+    df,
+    key="org",
+    rows=["Org"],                    # the hierarchy name stands in for its levels
+    columns=["Year"],
+    values=["Revenue"],
+    hierarchies={"Org": ["org_level1", "org_level2", "org_level3"]},
+)
+```
+
+How it behaves:
+
+- **One field in the UI.** The hierarchy shows in the toolbar and in the Settings Panel as a single chip with a tree icon, and its tooltip lists the levels. You can drag it between Rows and Columns, remove it, or add it from **Available Fields**. Its levels stay available too, so you can put a single level such as `org_level2` on an axis by itself.
+- **Opens at the top level.** On rows, the table uses the tree layout and starts collapsed. Expanding a node reveals only its direct children. This applies both to hierarchies set from Python and to ones added in the UI. Subtotals are switched on automatically, including when you pass `row_layout="table"`. On columns, column groups start collapsed.
+- **Ragged hierarchies.** In the tree layout, a node whose deeper levels are all empty (`None`, `NaN` or `""`) appears as a leaf without an expand toggle. For example, a "CEO Office" row with no department or team behaves this way. This applies to the hierarchy placed last on `rows`.
+- **No duplicates.** A hierarchy and one of its own levels can't be on the axes at the same time. The UI blocks the drop and explains why. Adding a hierarchy removes any of its levels that were already placed individually. Hierarchies can't be used as filters or values, so filter on a level instead.
+- **Efficient with large data.** The hierarchy's levels are ordinary row or column dimensions, so sorting, filtering, export, drill-down and `threshold_hybrid` server-side pre-aggregation all work unchanged. In `auto` mode the pivot-shape estimate counts the level combinations that actually occur in the data. It does not use the product of each level's distinct values, which for nested levels overestimates the shape by orders of magnitude. That keeps large hierarchies in the faster client-side mode when they fit.
+- **Validation.** Hierarchy names must not be DataFrame columns, each needs at least 2 distinct level columns, and a column can belong to only one hierarchy. The definitions always come from Python, so a persisted config can't bring back stale ones.
+
+To build a hierarchy from a single path column, split it into level columns first:
+
+```python
+levels = df["org_path"].str.split("/", expand=True)
+df[["org_level1", "org_level2", "org_level3"]] = levels.reindex(columns=range(3))
+```
 
 ### Number Format Patterns
 

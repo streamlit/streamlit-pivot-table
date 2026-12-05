@@ -460,6 +460,7 @@ class PivotConfig(TypedDict, total=False):
     value_filters: list[ValueFilterFull]
     values_axis: str
     member_groups: list[MemberGroup]
+    hierarchies: dict[str, list[str]]
 
 
 VALID_AGGREGATIONS = frozenset(
@@ -627,10 +628,94 @@ def _compute_adaptive_date_grains(
     return result
 
 
+def _validate_hierarchies(
+    hierarchies: Any, df_cols: set[str]
+) -> dict[str, list[str]] | None:
+    """Validate the ``hierarchies`` parameter and return a normalized copy.
+
+    Each hierarchy maps a name to 2+ distinct level columns, top to bottom.
+    Names must not collide with DataFrame columns (they stand in for their
+    levels in ``rows``/``columns``), and a level belongs to at most one
+    hierarchy so the UI can unambiguously show a run of levels as one chip.
+    """
+    if hierarchies is None:
+        return None
+    if not isinstance(hierarchies, dict):
+        raise TypeError(
+            "hierarchies must be a dict mapping a name to a list of level "
+            f"columns, got {type(hierarchies).__name__}"
+        )
+    normalized: dict[str, list[str]] = {}
+    owner: dict[str, str] = {}
+    for name, levels in hierarchies.items():
+        if not isinstance(name, str) or not name.strip():
+            raise TypeError("hierarchies keys must be non-empty strings")
+        if name in df_cols:
+            raise ValueError(
+                f"hierarchies: name {name!r} is also a DataFrame column. "
+                "Choose a hierarchy name that is not a column name."
+            )
+        if (
+            not isinstance(levels, (list, tuple))
+            or len(levels) < 2
+            or not all(isinstance(level, str) for level in levels)
+        ):
+            raise ValueError(
+                f"hierarchies[{name!r}] must be a list of at least 2 column names"
+            )
+        levels = list(levels)
+        if len(set(levels)) != len(levels):
+            raise ValueError(f"hierarchies[{name!r}] contains duplicate levels")
+        missing = [level for level in levels if level not in df_cols]
+        if missing:
+            raise ValueError(
+                f"hierarchies[{name!r}] contains columns not in DataFrame: {missing}"
+            )
+        for level in levels:
+            if level in owner:
+                raise ValueError(
+                    f"hierarchies: column {level!r} is a level of both "
+                    f"{owner[level]!r} and {name!r}; a column can belong to "
+                    "only one hierarchy"
+                )
+            owner[level] = name
+        normalized[name] = levels
+    return normalized or None
+
+
+def _expand_hierarchy_fields(
+    fields: list[str] | None, hierarchies: dict[str, list[str]] | None
+) -> list[str] | None:
+    """Replace hierarchy names with their level columns (first occurrence wins)."""
+    if fields is None or not hierarchies:
+        return fields
+    out: list[str] = []
+    for field in fields:
+        for part in hierarchies.get(field, [field]):
+            if part not in out:
+                out.append(part)
+    return out
+
+
+def _hierarchies_on_axis(
+    fields: list[str], hierarchies: dict[str, list[str]] | None
+) -> list[str]:
+    """Names of hierarchies whose full level run appears, in order, in ``fields``."""
+    if not hierarchies:
+        return []
+    found = []
+    for name, levels in hierarchies.items():
+        n = len(levels)
+        if any(fields[i : i + n] == levels for i in range(len(fields) - n + 1)):
+            found.append(name)
+    return found
+
+
 def _estimate_group_count(
     df: Any,
     fields: list[str],
     _nunique_cache: dict | None = None,
+    hierarchies: dict[str, list[str]] | None = None,
 ) -> int:
     if not fields:
         return 1
@@ -643,7 +728,25 @@ def _estimate_group_count(
         str(df.dtypes.to_dict()),
     )
     distinct_counts = []
-    for field in fields:
+    # Hierarchy levels are nested, so multiplying per-level distinct counts
+    # vastly overestimates (10 divisions x 100 departments x 2,000 teams is
+    # 2,000,000, while the real number of teams is 2,000). Count the actual
+    # level combinations once per hierarchy instead.
+    remaining = list(fields)
+    for name in _hierarchies_on_axis(fields, hierarchies):
+        levels = hierarchies[name]  # type: ignore[index]
+        cache_key = (fingerprint, tuple(levels))
+        if _nunique_cache is not None and cache_key in _nunique_cache:
+            count = _nunique_cache[cache_key]
+        else:
+            count = int(
+                df.groupby(levels, dropna=False, observed=True, sort=False).ngroups
+            )
+            if _nunique_cache is not None:
+                _nunique_cache[cache_key] = count
+        distinct_counts.append(count)
+        remaining = [f for f in remaining if f not in levels]
+    for field in remaining:
         cache_key = (fingerprint, field)
         if _nunique_cache is not None and cache_key in _nunique_cache:
             distinct_counts.append(_nunique_cache[cache_key])
@@ -891,10 +994,16 @@ def _should_use_threshold_hybrid(
     # ── Check 3: pivot shape budget (O(N) via nunique) ───────────────────────
     # Only reached when row count and payload are both within budget.
     row_groups = _estimate_group_count(
-        df, config.get("rows", []), _nunique_cache=_nunique_cache
+        df,
+        config.get("rows", []),
+        _nunique_cache=_nunique_cache,
+        hierarchies=config.get("hierarchies"),
     )
     col_groups = _estimate_group_count(
-        df, config.get("columns", []), _nunique_cache=_nunique_cache
+        df,
+        config.get("columns", []),
+        _nunique_cache=_nunique_cache,
+        hierarchies=config.get("hierarchies"),
     )
     rendered_values = max(1, len(config.get("values", [])))
     visible_cells = row_groups * min(col_groups, 200) * rendered_values
@@ -3284,6 +3393,7 @@ def _default_config(
     values_axis: Literal["columns", "rows"] = "columns",
     member_groups: list[MemberGroup] | None = None,
     collapse_row_groups: bool = False,
+    hierarchies: dict[str, list[str]] | None = None,
 ) -> PivotConfig:
     _rows = rows or []
     _values = values or []
@@ -3338,6 +3448,12 @@ def _default_config(
     effective_subtotals: bool | list[str] = show_subtotals
     if row_layout == "hierarchy" and not show_subtotals:
         effective_subtotals = True
+    # A hierarchy on an axis opens at its top level and drills down one node
+    # at a time, which needs collapsible groups (subtotals on rows).
+    rows_hierarchies = _hierarchies_on_axis(_rows, hierarchies)
+    cols_hierarchies = _hierarchies_on_axis(columns or [], hierarchies)
+    if rows_hierarchies and not show_subtotals:
+        effective_subtotals = True
     if effective_subtotals:
         validated: bool | list[str] = effective_subtotals
         if isinstance(validated, list):
@@ -3346,8 +3462,16 @@ def _default_config(
             )
         cfg["show_subtotals"] = validated
     # Seed collapsed state only when groups exist (2+ row dims, subtotals on).
-    if collapse_row_groups and len(_rows) >= 2 and effective_subtotals:
+    if (
+        (collapse_row_groups or rows_hierarchies)
+        and len(_rows) >= 2
+        and effective_subtotals
+    ):
         cfg["collapsed_groups"] = ["__ALL__"]
+    if cols_hierarchies and len(columns or []) >= 2:
+        cfg["collapsed_col_groups"] = ["__ALL__"]
+    if hierarchies:
+        cfg["hierarchies"] = {name: list(lv) for name, lv in hierarchies.items()}
     if repeat_row_labels:
         cfg["repeat_row_labels"] = True
     if show_values_as is not None:
@@ -3539,7 +3663,7 @@ def st_pivot_table(
     show_subtotals: bool | list[str] = False,
     subtotal_position: Literal["top", "bottom"] = "bottom",
     repeat_row_labels: bool = False,
-    row_layout: Literal["table", "hierarchy"] = "table",
+    row_layout: Literal["table", "hierarchy"] | None = None,
     show_values_as: dict[str, str] | None = None,
     conditional_formatting: list[dict[str, Any]] | None = None,
     number_format: str | dict[str, str] | None = None,
@@ -3568,6 +3692,8 @@ def st_pivot_table(
     # Phase 5: region-based styling
     style: str | PivotStyle | list[str | PivotStyle] | None = None,
     collapse_row_groups: bool = False,
+    # Named dimension hierarchies (drill down one level at a time)
+    hierarchies: dict[str, list[str]] | None = None,
 ) -> PivotTableResult:
     """Create a pivot table component.
 
@@ -3736,11 +3862,12 @@ def st_pivot_table(
     repeat_row_labels : bool
         If True, row dimension labels are repeated on every row
         instead of being merged/spanned. Defaults to False.
-    row_layout : {"table", "hierarchy"}
-        Controls the row-header layout. ``"table"`` (default) shows row
-        dimensions in separate visible columns. ``"hierarchy"`` renders a
-        compact tree-style first column with indentation and inline
-        expand/collapse controls.
+    row_layout : {"table", "hierarchy"} or None
+        Controls the row-header layout. ``"table"`` shows row dimensions in
+        separate visible columns. ``"hierarchy"`` renders a compact
+        tree-style first column with indentation and inline expand/collapse
+        controls. ``None`` (default) picks ``"hierarchy"`` when a named
+        hierarchy (see ``hierarchies``) is on ``rows``, else ``"table"``.
     collapse_row_groups : bool
         If ``True``, the pivot starts with all top-level row groups
         collapsed (same state as clicking **Collapse All** in the toolbar).
@@ -3795,6 +3922,20 @@ def st_pivot_table(
         (``auto_date_hierarchy=True`` or ``date_grains`` targeting an axis
         field) when those features would actively expand a date/datetime
         field on rows or columns.
+    hierarchies : dict[str, list[str]] or None
+        Named dimension hierarchies, each mapping a name to its level columns
+        from top to bottom, e.g.
+        ``{"Org": ["org_level1", "org_level2", "org_level3"]}``. A hierarchy
+        name can be used in ``rows`` or ``columns`` in place of its levels,
+        and the interactive UI shows it as a single draggable field. A
+        hierarchy on rows opens at its top level and expands one node at a
+        time (subtotals are switched on and groups start collapsed). Names
+        must not be DataFrame columns, each needs at least 2 distinct
+        levels, and a column can belong to only one hierarchy. Ragged
+        hierarchies are supported in the tree layout: a node whose deeper
+        levels are all empty (``None``, ``NaN`` or ``""``) is shown as a leaf
+        without an expand toggle, e.g. a "CEO Office" with no department.
+        This applies to the hierarchy placed last on ``rows``.
     member_groups : list[dict] or None
         Group specific dimension members into named buckets. Each dict must
         contain ``"field"`` (a dimension in ``rows`` or ``columns``),
@@ -4208,6 +4349,28 @@ def st_pivot_table(
                                 f"source_filters[{field!r}]['{op_name}'][{idx}] must be a scalar value"
                             )
 
+    # Hierarchy names stand in for their level columns on rows/columns.
+    normalized_hierarchies = _validate_hierarchies(hierarchies, df_cols)
+    if normalized_hierarchies:
+        for param_name, col_list in [
+            ("values", values),
+            ("filter_fields", filter_fields),
+        ]:
+            used = [c for c in col_list or [] if c in normalized_hierarchies]
+            if used:
+                raise ValueError(
+                    f"{param_name} can't contain hierarchies {used}; "
+                    "hierarchies can only be used in rows or columns"
+                )
+        rows = _expand_hierarchy_fields(rows, normalized_hierarchies)
+        columns = _expand_hierarchy_fields(columns, normalized_hierarchies)
+        overlap = sorted(set(rows or []) & set(columns or []))
+        if overlap:
+            raise ValueError(
+                f"rows and columns share columns {overlap} after expanding "
+                "hierarchies; a column can be on only one axis"
+            )
+
     for param_name, col_list in [
         ("rows", rows),
         ("columns", columns),
@@ -4411,7 +4574,7 @@ def st_pivot_table(
         raise TypeError(
             f"repeat_row_labels must be a bool, got {type(repeat_row_labels).__name__}"
         )
-    if row_layout not in ("table", "hierarchy"):
+    if row_layout is not None and row_layout not in ("table", "hierarchy"):
         raise ValueError(
             f'row_layout must be "table" or "hierarchy", got {row_layout!r}'
         )
@@ -4864,7 +5027,13 @@ def st_pivot_table(
         show_subtotals=show_subtotals,
         subtotal_position=subtotal_position,
         repeat_row_labels=repeat_row_labels,
-        row_layout=row_layout,
+        row_layout=row_layout
+        if row_layout is not None
+        else (
+            "hierarchy"
+            if _hierarchies_on_axis(resolved_rows or [], normalized_hierarchies)
+            else "table"
+        ),
         show_values_as=show_values_as,
         conditional_formatting=conditional_formatting,
         number_format=number_format,
@@ -4885,11 +5054,18 @@ def st_pivot_table(
         value_filters=value_filters,
         values_axis=values_axis,
         collapse_row_groups=collapse_row_groups,
+        hierarchies=normalized_hierarchies,
     )
 
     # Controlled-state hydration: preserve persisted user config across normal
     # reruns, but let explicit Python config changes take precedence.
     config_to_send = _resolve_config_to_send(st.session_state, key, initial_config)
+    if normalized_hierarchies:
+        config_to_send = {**config_to_send, "hierarchies": initial_config["hierarchies"]}
+    elif "hierarchies" in config_to_send:
+        config_to_send = {
+            k: v for k, v in config_to_send.items() if k != "hierarchies"
+        }
 
     # Retrieve (or create) the per-pivot nunique() cache from session_state.
     # Cache is keyed by a best-effort DataFrame fingerprint + field name.
