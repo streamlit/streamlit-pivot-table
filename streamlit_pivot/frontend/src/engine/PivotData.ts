@@ -481,6 +481,19 @@ export class PivotData {
   private readonly _colTotalSumAggs: Map<string, Aggregator> = new Map();
   private readonly _grandTotalSumAggs: Map<string, Aggregator> = new Map();
   private _subtotalAggs: Map<string, Aggregator> | null = null;
+  /**
+   * Leaf cell of every record, recorded by `_processRecords` so the lazy
+   * subtotal builders can replay records without re-reading and re-resolving
+   * their dimension values (on Arrow data every read decodes a string).
+   * -1 marks records excluded by filters.
+   */
+  private _recordRowKeyIds: Int32Array = new Int32Array(0);
+  private _recordColKeyIds: Int32Array = new Int32Array(0);
+  /** Leaf row / column keys (and their key strings) by id. */
+  private readonly _rowKeyById: string[][] = [];
+  private readonly _rowKeyStrById: string[] = [];
+  private readonly _colKeyById: string[][] = [];
+  private readonly _colKeyStrById: string[] = [];
   private _subtotalSumAggs: Map<string, Aggregator> | null = null;
 
   /** Sorted, filtered dimension-only row keys (no values-axis encoding). */
@@ -1020,6 +1033,12 @@ export class PivotData {
     const valueArrays = this._getValueArrays();
     const numRows = this._dataSource.numRows;
     const uniqueValueSets = new Map<string, Set<string>>();
+    const recordRowKeyIds = new Int32Array(numRows).fill(-1);
+    const recordColKeyIds = new Int32Array(numRows).fill(-1);
+    const rowKeyIds = new Map<string, number>();
+    const colKeyIds = new Map<string, number>();
+    this._recordRowKeyIds = recordRowKeyIds;
+    this._recordColKeyIds = recordColKeyIds;
     for (const field of this._indexedFields) {
       uniqueValueSets.set(field, new Set());
       this._recordIndexesByFieldValue.set(field, new Map());
@@ -1072,12 +1091,28 @@ export class PivotData {
       const rowKeyStr = makeKeyString(rowKey);
       const colKeyStr = makeKeyString(colKey);
 
-      if (!this._rowKeySet.has(rowKeyStr)) {
-        this._rowKeySet.set(rowKeyStr, rowKey);
+      let rowKeyId = rowKeyIds.get(rowKeyStr);
+      if (rowKeyId === undefined) {
+        rowKeyId = this._rowKeyById.length;
+        rowKeyIds.set(rowKeyStr, rowKeyId);
+        this._rowKeyById.push(rowKey);
+        this._rowKeyStrById.push(rowKeyStr);
+        if (!this._rowKeySet.has(rowKeyStr)) {
+          this._rowKeySet.set(rowKeyStr, rowKey);
+        }
       }
-      if (!this._colKeySet.has(colKeyStr)) {
-        this._colKeySet.set(colKeyStr, colKey);
+      let colKeyId = colKeyIds.get(colKeyStr);
+      if (colKeyId === undefined) {
+        colKeyId = this._colKeyById.length;
+        colKeyIds.set(colKeyStr, colKeyId);
+        this._colKeyById.push(colKey);
+        this._colKeyStrById.push(colKeyStr);
+        if (!this._colKeySet.has(colKeyStr)) {
+          this._colKeySet.set(colKeyStr, colKey);
+        }
       }
+      recordRowKeyIds[recordIndex] = rowKeyId;
+      recordColKeyIds[recordIndex] = colKeyId;
 
       for (const valField of allAggregatedFields) {
         const rawVal = this._rawAggValue(recordIndex, valField, valueArrays);
@@ -1801,84 +1836,116 @@ export class PivotData {
    * `parentKeyStr + "\x01" + colKeyStr + "\x01" + valField` and recomputes
    * from raw records to ensure correctness for non-additive aggregators.
    */
-  private _buildSubtotalAggs(): Map<string, Aggregator> {
-    if (this._subtotalAggs) return this._subtotalAggs;
-    this._subtotalAggs = new Map();
-    this._subtotalSumAggs = new Map();
-
-    const rowDims = this._config.rows;
-    if (rowDims.length < 2) return this._subtotalAggs;
-
+  /**
+   * Feed every included record's values into the aggregators its leaf cell
+   * contributes to, in record order (so order-sensitive aggregations such as
+   * first/last/median see the same sequence as a direct pass).
+   *
+   * `targetsFor(rowKeyId, colKeyId)` returns, per aggregated field (in
+   * `_allAggregatedFields` order), the aggregators a record of that leaf cell
+   * feeds. It's called once per distinct leaf cell, so a 200k-row dataset over
+   * a few hundred cells builds a few hundred target lists instead of
+   * re-resolving every record's dimension values and key strings.
+   */
+  private _replayLeafCells(
+    targetsFor: (rowKeyId: number, colKeyId: number) => Aggregator[][],
+  ): void {
+    const fields = this._allAggregatedFields;
+    if (fields.length === 0) return;
     const valueArrays = this._getValueArrays();
-    const numRows = this._dataSource.numRows;
-    for (let recordIndex = 0; recordIndex < numRows; recordIndex++) {
-      if (!this._shouldIncludeRow(recordIndex)) continue;
-
-      const fullRowKey = this._hasMemberGroups
-        ? rowDims.map((r) =>
-            this._resolveAndGroupDimKey(
-              r,
-              this._dataSource.getValue(recordIndex, r),
-            ),
-          )
-        : rowDims.map((r) =>
-            this._resolveDimKey(r, this._dataSource.getValue(recordIndex, r)),
-          );
-      const colKey = this._hasMemberGroups
-        ? this._config.columns.map((c) =>
-            this._resolveAndGroupDimKey(
-              c,
-              this._dataSource.getValue(recordIndex, c),
-            ),
-          )
-        : this._config.columns.map((c) =>
-            this._resolveDimKey(c, this._dataSource.getValue(recordIndex, c)),
-          );
-      const colKeyStr = makeKeyString(colKey);
-
-      for (let level = 0; level < rowDims.length - 1; level++) {
-        const parentKey = fullRowKey.slice(0, level + 1);
-        const parentKeyStr = makeKeyString(parentKey);
-
-        for (const valField of this._allAggregatedFields) {
-          const rawVal = this._rawAggValue(recordIndex, valField, valueArrays);
-          const cellKey = `${parentKeyStr}\x01${colKeyStr}\x01${valField}`;
-          let cellAgg = this._subtotalAggs.get(cellKey);
-          if (!cellAgg) {
-            cellAgg = this._factoryForField(valField).create();
-            this._subtotalAggs.set(cellKey, cellAgg);
-          }
-          this._pushAggValue(cellAgg, valField, rawVal);
-          if (this._hasSyntheticMeasures) {
-            let cellSumAgg = this._subtotalSumAggs.get(cellKey);
-            if (!cellSumAgg) {
-              cellSumAgg = createAggregator("sum");
-              this._subtotalSumAggs.set(cellKey, cellSumAgg);
-            }
-            this._pushAggValue(cellSumAgg, valField, rawVal);
-          }
-
-          if (colKeyStr !== "") {
-            const rowTotalKey = `${parentKeyStr}\x01\x01${valField}`;
-            let rowAgg = this._subtotalAggs.get(rowTotalKey);
-            if (!rowAgg) {
-              rowAgg = this._factoryForField(valField).create();
-              this._subtotalAggs.set(rowTotalKey, rowAgg);
-            }
-            this._pushAggValue(rowAgg, valField, rawVal);
-            if (this._hasSyntheticMeasures) {
-              let rowSumAgg = this._subtotalSumAggs.get(rowTotalKey);
-              if (!rowSumAgg) {
-                rowSumAgg = createAggregator("sum");
-                this._subtotalSumAggs.set(rowTotalKey, rowSumAgg);
-              }
-              this._pushAggValue(rowSumAgg, valField, rawVal);
-            }
-          }
+    const rowKeyIds = this._recordRowKeyIds;
+    const colKeyIds = this._recordColKeyIds;
+    const numColKeys = this._colKeyById.length;
+    const targetsByCell = new Map<number, Aggregator[][]>();
+    for (let recordIndex = 0; recordIndex < rowKeyIds.length; recordIndex++) {
+      const rowKeyId = rowKeyIds[recordIndex]!;
+      if (rowKeyId < 0) continue;
+      const colKeyId = colKeyIds[recordIndex]!;
+      const cellId = rowKeyId * numColKeys + colKeyId;
+      let targets = targetsByCell.get(cellId);
+      if (!targets) {
+        targets = targetsFor(rowKeyId, colKeyId);
+        targetsByCell.set(cellId, targets);
+      }
+      for (let f = 0; f < fields.length; f++) {
+        const fieldTargets = targets[f]!;
+        if (fieldTargets.length === 0) continue;
+        const valField = fields[f]!;
+        const rawVal = this._rawAggValue(recordIndex, valField, valueArrays);
+        for (const agg of fieldTargets) {
+          this._pushAggValue(agg, valField, rawVal);
         }
       }
     }
-    return this._subtotalAggs;
+  }
+
+  /** Aggregator for `key` in `map`, created with `create` on first use. */
+  private static _aggFor(
+    map: Map<string, Aggregator>,
+    key: string,
+    create: () => Aggregator,
+  ): Aggregator {
+    let agg = map.get(key);
+    if (!agg) {
+      agg = create();
+      map.set(key, agg);
+    }
+    return agg;
+  }
+
+  private _buildSubtotalAggs(): Map<string, Aggregator> {
+    if (this._subtotalAggs) return this._subtotalAggs;
+    const subtotalAggs = new Map<string, Aggregator>();
+    const subtotalSumAggs = new Map<string, Aggregator>();
+    this._subtotalAggs = subtotalAggs;
+    this._subtotalSumAggs = subtotalSumAggs;
+
+    const rowDims = this._config.rows;
+    if (rowDims.length < 2) return subtotalAggs;
+
+    const withSums = this._hasSyntheticMeasures;
+    const sumFactory = () => createAggregator("sum");
+    // Parent prefix key strings per leaf row key, shared across column keys.
+    const parentKeyStrsByRowId = new Map<number, string[]>();
+
+    this._replayLeafCells((rowKeyId, colKeyId) => {
+      let parentKeyStrs = parentKeyStrsByRowId.get(rowKeyId);
+      if (!parentKeyStrs) {
+        const rowKey = this._rowKeyById[rowKeyId]!;
+        parentKeyStrs = [];
+        for (let level = 0; level < rowDims.length - 1; level++) {
+          parentKeyStrs.push(makeKeyString(rowKey.slice(0, level + 1)));
+        }
+        parentKeyStrsByRowId.set(rowKeyId, parentKeyStrs);
+      }
+      const colKeyStr = this._colKeyStrById[colKeyId]!;
+      return this._allAggregatedFields.map((valField) => {
+        const create = () => this._factoryForField(valField).create();
+        const targets: Aggregator[] = [];
+        for (const parentKeyStr of parentKeyStrs) {
+          const cellKey = `${parentKeyStr}\x01${colKeyStr}\x01${valField}`;
+          targets.push(PivotData._aggFor(subtotalAggs, cellKey, create));
+          if (withSums) {
+            targets.push(
+              PivotData._aggFor(subtotalSumAggs, cellKey, sumFactory),
+            );
+          }
+          // Row total of this subtotal; with no column keys the cell key
+          // above already is that total.
+          if (colKeyStr !== "") {
+            const rowTotalKey = `${parentKeyStr}\x01\x01${valField}`;
+            targets.push(PivotData._aggFor(subtotalAggs, rowTotalKey, create));
+            if (withSums) {
+              targets.push(
+                PivotData._aggFor(subtotalSumAggs, rowTotalKey, sumFactory),
+              );
+            }
+          }
+        }
+        return targets;
+      });
+    });
+    return subtotalAggs;
   }
 
   /**
@@ -2282,108 +2349,72 @@ export class PivotData {
    */
   private _buildColSubtotalAggs(): Map<string, Aggregator> {
     if (this._colSubtotalAggs) return this._colSubtotalAggs;
-    this._colSubtotalAggs = new Map();
-    this._colSubtotalSumAggs = new Map();
-    this._crossSubtotalAggs = new Map();
-    this._crossSubtotalSumAggs = new Map();
+    const colSubtotalAggs = new Map<string, Aggregator>();
+    const colSubtotalSumAggs = new Map<string, Aggregator>();
+    const crossSubtotalAggs = new Map<string, Aggregator>();
+    const crossSubtotalSumAggs = new Map<string, Aggregator>();
+    this._colSubtotalAggs = colSubtotalAggs;
+    this._colSubtotalSumAggs = colSubtotalSumAggs;
+    this._crossSubtotalAggs = crossSubtotalAggs;
+    this._crossSubtotalSumAggs = crossSubtotalSumAggs;
 
     const colDims = this._config.columns;
     const rowDims = this._config.rows;
-    if (colDims.length < 2) return this._colSubtotalAggs;
+    if (colDims.length < 2) return colSubtotalAggs;
 
     const emptyRowKeyStr = makeKeyString([]);
     const buildCross = rowDims.length >= 2;
+    const withSums = this._hasSyntheticMeasures;
+    const sumFactory = () => createAggregator("sum");
 
-    const valueArrays = this._getValueArrays();
-    const numRows = this._dataSource.numRows;
-    for (let recordIndex = 0; recordIndex < numRows; recordIndex++) {
-      if (!this._shouldIncludeRow(recordIndex)) continue;
-
-      const rowKey = this._hasMemberGroups
-        ? rowDims.map((r) =>
-            this._resolveAndGroupDimKey(
-              r,
-              this._dataSource.getValue(recordIndex, r),
-            ),
-          )
-        : rowDims.map((r) =>
-            this._resolveDimKey(r, this._dataSource.getValue(recordIndex, r)),
-          );
-      const fullColKey = this._hasMemberGroups
-        ? colDims.map((c) =>
-            this._resolveAndGroupDimKey(
-              c,
-              this._dataSource.getValue(recordIndex, c),
-            ),
-          )
-        : colDims.map((c) =>
-            this._resolveDimKey(c, this._dataSource.getValue(recordIndex, c)),
-          );
-      const rowKeyStr = makeKeyString(rowKey);
-
+    this._replayLeafCells((rowKeyId, colKeyId) => {
+      const rowKey = this._rowKeyById[rowKeyId]!;
+      const rowKeyStr = this._rowKeyStrById[rowKeyId]!;
+      const fullColKey = this._colKeyById[colKeyId]!;
+      const colPrefixStrs: string[] = [];
       for (let level = 0; level < colDims.length - 1; level++) {
-        const colPrefix = fullColKey.slice(0, level + 1);
-        const colPrefixStr = makeKeyString(colPrefix);
-
-        for (const valField of this._allAggregatedFields) {
-          const rawVal = this._rawAggValue(recordIndex, valField, valueArrays);
+        colPrefixStrs.push(makeKeyString(fullColKey.slice(0, level + 1)));
+      }
+      const parentKeyStrs: string[] = [];
+      if (buildCross) {
+        for (let rowLevel = 0; rowLevel < rowDims.length - 1; rowLevel++) {
+          parentKeyStrs.push(makeKeyString(rowKey.slice(0, rowLevel + 1)));
+        }
+      }
+      return this._allAggregatedFields.map((valField) => {
+        const create = () => this._factoryForField(valField).create();
+        const targets: Aggregator[] = [];
+        for (const colPrefixStr of colPrefixStrs) {
           const cellKey = `${rowKeyStr}\x01${colPrefixStr}\x01${valField}`;
-          let cellAgg = this._colSubtotalAggs.get(cellKey);
-          if (!cellAgg) {
-            cellAgg = this._factoryForField(valField).create();
-            this._colSubtotalAggs.set(cellKey, cellAgg);
+          targets.push(PivotData._aggFor(colSubtotalAggs, cellKey, create));
+          if (withSums) {
+            targets.push(
+              PivotData._aggFor(colSubtotalSumAggs, cellKey, sumFactory),
+            );
           }
-          this._pushAggValue(cellAgg, valField, rawVal);
-          if (this._hasSyntheticMeasures) {
-            let cellSumAgg = this._colSubtotalSumAggs.get(cellKey);
-            if (!cellSumAgg) {
-              cellSumAgg = createAggregator("sum");
-              this._colSubtotalSumAggs.set(cellKey, cellSumAgg);
-            }
-            this._pushAggValue(cellSumAgg, valField, rawVal);
-          }
-
           const grandKey = `${emptyRowKeyStr}\x01${colPrefixStr}\x01${valField}`;
-          let grandAgg = this._colSubtotalAggs.get(grandKey);
-          if (!grandAgg) {
-            grandAgg = this._factoryForField(valField).create();
-            this._colSubtotalAggs.set(grandKey, grandAgg);
+          targets.push(PivotData._aggFor(colSubtotalAggs, grandKey, create));
+          if (withSums) {
+            targets.push(
+              PivotData._aggFor(colSubtotalSumAggs, grandKey, sumFactory),
+            );
           }
-          this._pushAggValue(grandAgg, valField, rawVal);
-          if (this._hasSyntheticMeasures) {
-            let grandSumAgg = this._colSubtotalSumAggs.get(grandKey);
-            if (!grandSumAgg) {
-              grandSumAgg = createAggregator("sum");
-              this._colSubtotalSumAggs.set(grandKey, grandSumAgg);
-            }
-            this._pushAggValue(grandSumAgg, valField, rawVal);
-          }
-
-          if (buildCross) {
-            for (let rowLevel = 0; rowLevel < rowDims.length - 1; rowLevel++) {
-              const parentKey = rowKey.slice(0, rowLevel + 1);
-              const parentKeyStr = makeKeyString(parentKey);
-              const crossKey = `${parentKeyStr}\x01${colPrefixStr}\x01${valField}`;
-              let crossAgg = this._crossSubtotalAggs!.get(crossKey);
-              if (!crossAgg) {
-                crossAgg = this._factoryForField(valField).create();
-                this._crossSubtotalAggs!.set(crossKey, crossAgg);
-              }
-              this._pushAggValue(crossAgg, valField, rawVal);
-              if (this._hasSyntheticMeasures) {
-                let crossSumAgg = this._crossSubtotalSumAggs!.get(crossKey);
-                if (!crossSumAgg) {
-                  crossSumAgg = createAggregator("sum");
-                  this._crossSubtotalSumAggs!.set(crossKey, crossSumAgg);
-                }
-                this._pushAggValue(crossSumAgg, valField, rawVal);
-              }
+          for (const parentKeyStr of parentKeyStrs) {
+            const crossKey = `${parentKeyStr}\x01${colPrefixStr}\x01${valField}`;
+            targets.push(
+              PivotData._aggFor(crossSubtotalAggs, crossKey, create),
+            );
+            if (withSums) {
+              targets.push(
+                PivotData._aggFor(crossSubtotalSumAggs, crossKey, sumFactory),
+              );
             }
           }
         }
-      }
-    }
-    return this._colSubtotalAggs;
+        return targets;
+      });
+    });
+    return colSubtotalAggs;
   }
 
   /**
