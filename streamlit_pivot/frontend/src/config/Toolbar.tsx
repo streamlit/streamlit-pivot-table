@@ -154,6 +154,20 @@ function readSettingsDocked(instanceKey: string | undefined): boolean {
   }
 }
 
+function settingsAutoApplyStorageKey(instanceKey: string | undefined): string {
+  return `pivot-settings-autoapply-${instanceKey ?? "default"}`;
+}
+
+function readSettingsAutoApply(instanceKey: string | undefined): boolean {
+  try {
+    return (
+      localStorage.getItem(settingsAutoApplyStorageKey(instanceKey)) === "1"
+    );
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Toolbar drops that hierarchies forbid: a hierarchy into Values or Filters,
  * or a level onto an axis that already holds its hierarchy.
@@ -899,6 +913,26 @@ const Toolbar: FC<ToolbarProps> = ({
     });
   }, [instanceKey]);
 
+  // Auto-apply preference (off by default), remembered per pivot instance:
+  // when on, settings changes apply without pressing Apply.
+  const [settingsAutoApply, setSettingsAutoApply] = useState(() =>
+    readSettingsAutoApply(instanceKey),
+  );
+  const handleToggleSettingsAutoApply = useCallback(() => {
+    setSettingsAutoApply((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(
+          settingsAutoApplyStorageKey(instanceKey),
+          next ? "1" : "0",
+        );
+      } catch {
+        // localStorage unavailable — keep the preference for this session only
+      }
+      return next;
+    });
+  }, [instanceKey]);
+
   // Close a popover settings panel on drag start (avoids stale-state
   // conflicts). A docked panel stays open and re-syncs its draft instead.
   const handleDragStartWithSettingsClose = useCallback(
@@ -1381,6 +1415,8 @@ const Toolbar: FC<ToolbarProps> = ({
             onToggleDocked={
               settingsDockTarget ? handleToggleSettingsDocked : undefined
             }
+            autoApply={settingsAutoApply}
+            onToggleAutoApply={handleToggleSettingsAutoApply}
           />
         </div>
       </div>

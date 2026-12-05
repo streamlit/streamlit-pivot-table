@@ -1325,7 +1325,7 @@ When `interactive=True`, the toolbar displays read-only zone cards showing curre
 
 #### Settings Panel (Staged Commit UX)
 
-The Settings Panel is the primary authoring surface for pivot configuration. Changes are staged locally and only applied when you click **Apply**. Click **Cancel** or press **Escape** to discard.
+The Settings Panel is the primary authoring surface for pivot configuration. Changes are staged locally and only applied when you click **Apply**. Click **Cancel** or press **Escape** to discard. To apply each change as you make it instead, turn on **Auto-apply** (see [below](#auto-apply)).
 
 The panel contains:
 
@@ -1349,6 +1349,20 @@ A docked panel behaves differently from the popover:
 - When the fields it edits (rows, columns, values, filters, totals, layout, …) change from outside — toolbar DnD, Reset, Swap, config import — it re-syncs to the new config instead of closing, which discards unapplied changes. Header-menu filters count as such a change. Sorting and expanding or collapsing groups don't, and leave your unapplied changes alone.
 
 Docking also works in fullscreen mode. It is a frontend-only setting; no Python parameter is needed.
+
+#### Auto-apply
+
+Tick **Auto-apply** in the Settings Panel footer to update the table after every change, without pressing **Apply**. It is off by default, and the choice is remembered per pivot table in the browser's `localStorage`.
+
+With auto-apply on:
+
+- Changes apply about 300 ms after your last edit, so a quick series of edits causes one update (and, in `threshold_hybrid` mode, one server rerun).
+- The panel stays open after each update. **Apply** is hidden, the popover's **Cancel** becomes **Close**, and the docked panel has no **Reset**, since there is nothing pending to discard.
+- When the fields it edits change from outside, the panel re-syncs to the new config instead of closing, like a docked panel. It keeps your field search.
+- A synthetic measure is applied when you add it, not while you're editing it.
+- Turning auto-apply on applies any changes you've already made.
+
+Like docking, it is a frontend-only setting; no Python parameter is needed.
 
 ### Field Search
 

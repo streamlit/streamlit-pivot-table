@@ -484,7 +484,21 @@ export interface SettingsPanelProps {
   dockTarget?: Element | null;
   /** Toggle docked/popover mode. When omitted, the dock toggle is hidden. */
   onToggleDocked?: () => void;
+  /**
+   * Apply every change as it's made instead of staging it until Apply. The
+   * panel stays open and keeps its draft in sync with the applied config.
+   */
+  autoApply?: boolean;
+  /** Toggle auto-apply. When omitted, the auto-apply checkbox is hidden. */
+  onToggleAutoApply?: () => void;
 }
+
+/**
+ * Delay before an auto-applied change is sent, so a burst of edits (several
+ * checkbox clicks, a drag followed by a reorder) causes one update — and, in
+ * threshold_hybrid mode, one server rerun.
+ */
+export const AUTO_APPLY_DELAY_MS = 300;
 
 /**
  * Fingerprint of only the config fields the panel stages locally. A docked
@@ -1910,6 +1924,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   docked = false,
   dockTarget,
   onToggleDocked,
+  autoApply = false,
+  onToggleAutoApply,
 }): ReactElement | null => {
   const panelRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -1988,11 +2004,11 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // External config change detection
   const configFingerprintRef = useRef(stringifyPivotConfig(config));
 
-  // Discard the draft: copy every staged field from the current config.
+  // Copy every staged field from the current config into the draft.
   const latestConfigRef = useRef(config);
   latestConfigRef.current = config;
   const panelFingerprintRef = useRef(panelFieldsFingerprint(config));
-  const resetLocalState = useCallback(() => {
+  const syncDraftFromConfig = useCallback(() => {
     const current = latestConfigRef.current;
     const currentHierarchies = getHierarchies(current);
     setLocalRows(collapseHierarchyFields(current.rows, currentHierarchies));
@@ -2011,11 +2027,16 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     setLocalValuesAxis(current.values_axis ?? "columns");
     setLocalFilterFields(current.filter_fields ?? []);
     setLocalFilters(current.filters ?? {});
-    setSearchQuery("");
-    setSynState(initialSyntheticState);
     configFingerprintRef.current = stringifyPivotConfig(current);
     panelFingerprintRef.current = panelFieldsFingerprint(current);
   }, []);
+
+  // Discard the draft, the field search and any open measure builder.
+  const resetLocalState = useCallback(() => {
+    syncDraftFromConfig();
+    setSearchQuery("");
+    setSynState(initialSyntheticState);
+  }, [syncDraftFromConfig]);
 
   // Reset local state when panel opens
   useEffect(() => {
@@ -2023,15 +2044,18 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   }, [open, resetLocalState]);
 
   // External config mutation (semantic change only). A popover closes; a
-  // docked panel stays open and re-syncs its draft, but only when a field it
-  // stages changed (sorting or expanding groups leaves the draft alone).
+  // docked or auto-applying panel stays open and re-syncs its draft, but only
+  // when a field it stages changed (sorting or expanding groups leaves the
+  // draft alone). Auto-apply keeps the field search while re-syncing, since
+  // it re-syncs after the user's own changes too.
   const isApplyingRef = useRef(false);
   const panelFingerprint = panelFieldsFingerprint(config);
   useEffect(() => {
     if (!open) return;
-    if (docked) {
+    if (docked || autoApply) {
       if (panelFingerprint !== panelFingerprintRef.current) {
-        resetLocalState();
+        if (autoApply) syncDraftFromConfig();
+        else resetLocalState();
       }
       // Track non-staged changes too, so undocking later doesn't mistake
       // them for an external mutation and close the popover.
@@ -2043,7 +2067,16 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     if (newFingerprint !== configFingerprintRef.current) {
       onClose();
     }
-  }, [config, panelFingerprint, open, docked, onClose, resetLocalState]);
+  }, [
+    config,
+    panelFingerprint,
+    open,
+    docked,
+    autoApply,
+    onClose,
+    resetLocalState,
+    syncDraftFromConfig,
+  ]);
 
   // Click outside to close (excludeRef prevents the settings button from
   // racing). A docked panel is part of the layout, so it ignores outside clicks.
@@ -3043,9 +3076,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   );
 
   // -- Apply handler --
-  const handleApply = useCallback(() => {
-    isApplyingRef.current = true;
-
+  // The config the current draft would produce, normalized as on Apply.
+  const buildDraftConfig = useCallback((): PivotConfigV1 => {
     const subtotalsValue = (() => {
       if (!localShowSubtotals) return false;
       if (Array.isArray(localShowSubtotals) && localShowSubtotals.length === 0)
@@ -3104,6 +3136,31 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     newConfig = cleanupConfigAfterFieldChanges(config, newConfig);
     // A hierarchy newly placed on an axis opens at its top level.
     newConfig = applyHierarchyDefaults(config, newConfig);
+    return newConfig;
+  }, [
+    config,
+    localRows,
+    localCols,
+    localVals,
+    localAgg,
+    localShowAs,
+    localSynthetics,
+    localValueOrder,
+    localShowRowTotals,
+    localShowColTotals,
+    localShowSubtotals,
+    localRowLayout,
+    localRepeatLabels,
+    localStickyHeaders,
+    localValuesAxis,
+    localFilterFields,
+    localFilters,
+    hierarchies,
+  ]);
+
+  const handleApply = useCallback(() => {
+    isApplyingRef.current = true;
+    const newConfig = buildDraftConfig();
     onConfigChange(newConfig);
     configFingerprintRef.current = stringifyPivotConfig(newConfig);
 
@@ -3117,28 +3174,30 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     } else {
       onClose();
     }
-  }, [
-    docked,
-    config,
-    localRows,
-    localCols,
-    localVals,
-    localAgg,
-    localSynthetics,
-    localValueOrder,
-    localShowRowTotals,
-    localShowColTotals,
-    localShowSubtotals,
-    localRowLayout,
-    localRepeatLabels,
-    localStickyHeaders,
-    localValuesAxis,
-    localFilterFields,
-    localFilters,
-    onConfigChange,
-    onClose,
-    hierarchies,
-  ]);
+  }, [docked, buildDraftConfig, onConfigChange, onClose]);
+
+  // Auto-apply: send the draft without closing the panel. The panel
+  // fingerprint is set to the applied config, so its arrival doesn't reset a
+  // draft the user has edited further in the meantime.
+  const autoApplyDraft = useCallback(() => {
+    const newConfig = buildDraftConfig();
+    const newFingerprint = stringifyPivotConfig(newConfig);
+    if (newFingerprint === stringifyPivotConfig(config)) {
+      // Nothing effective to apply; the draft only differs from the config
+      // in ways Apply normalizes away. Adopt the config so it stops differing.
+      syncDraftFromConfig();
+      return;
+    }
+    isApplyingRef.current = true;
+    onConfigChange(newConfig);
+    configFingerprintRef.current = newFingerprint;
+    panelFingerprintRef.current = panelFieldsFingerprint(newConfig);
+    requestAnimationFrame(() => {
+      isApplyingRef.current = false;
+    });
+  }, [buildDraftConfig, config, onConfigChange, syncDraftFromConfig]);
+  const autoApplyDraftRef = useRef(autoApplyDraft);
+  autoApplyDraftRef.current = autoApplyDraft;
 
   // -- Available fields container: auto-size on mount, resize freely, persist to localStorage --
   // CSS sets height:AVAIL_CHIPS_DEFAULT_HEIGHT with no max-height so the resize handle
@@ -3294,6 +3353,57 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     localShowAs,
     hierarchies,
   ]);
+
+  // Auto-apply the draft shortly after the last edit. Keyed on the draft's
+  // content, so re-renders that don't change it don't restart the timer.
+  const draftFingerprint = useMemo(
+    () =>
+      JSON.stringify([
+        localRows,
+        localCols,
+        localVals,
+        localAgg,
+        localShowAs,
+        localSynthetics,
+        localValueOrder,
+        localShowRowTotals,
+        localShowColTotals,
+        localShowSubtotals,
+        localRowLayout,
+        localRepeatLabels,
+        localStickyHeaders,
+        localValuesAxis,
+        localFilterFields,
+        localFilters,
+      ]),
+    [
+      localRows,
+      localCols,
+      localVals,
+      localAgg,
+      localShowAs,
+      localSynthetics,
+      localValueOrder,
+      localShowRowTotals,
+      localShowColTotals,
+      localShowSubtotals,
+      localRowLayout,
+      localRepeatLabels,
+      localStickyHeaders,
+      localValuesAxis,
+      localFilterFields,
+      localFilters,
+    ],
+  );
+  useEffect(() => {
+    // An open measure builder is mid-edit; its result is applied once added.
+    if (!open || !autoApply || !hasChanges || synState.editing) return;
+    const timer = setTimeout(
+      () => autoApplyDraftRef.current(),
+      AUTO_APPLY_DELAY_MS,
+    );
+    return () => clearTimeout(timer);
+  }, [open, autoApply, hasChanges, draftFingerprint, synState.editing]);
 
   // -- Panel open/close animation --
   const [visible, setVisible] = useState(false);
@@ -4222,35 +4332,66 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
 
       {!synState.editing && (
         <div className={styles.footer}>
-          {isDocked ? (
-            <button
-              type="button"
-              className={styles.cancelBtn}
-              onClick={resetLocalState}
-              disabled={!hasChanges}
-              data-testid="settings-reset"
+          {onToggleAutoApply && (
+            <label
+              className={`${styles.checkboxLabel} ${styles.autoApplyToggle}`}
+              title="Apply each change as you make it, without pressing Apply"
             >
-              Reset
-            </button>
-          ) : (
-            <button
-              type="button"
-              className={styles.cancelBtn}
-              onClick={onClose}
-              data-testid="settings-cancel"
-            >
-              Cancel
-            </button>
+              <input
+                type="checkbox"
+                checked={autoApply}
+                onChange={onToggleAutoApply}
+                data-testid="settings-auto-apply"
+              />
+              Auto-apply
+            </label>
           )}
-          <button
-            type="button"
-            className={styles.applyBtn}
-            onClick={handleApply}
-            disabled={!hasChanges}
-            data-testid="settings-apply"
-          >
-            Apply
-          </button>
+          {autoApply ? (
+            // Changes are already applied: nothing to reset or apply. A docked
+            // panel closes from its header.
+            !isDocked && (
+              <button
+                type="button"
+                className={styles.cancelBtn}
+                onClick={onClose}
+                data-testid="settings-done"
+              >
+                Close
+              </button>
+            )
+          ) : (
+            <>
+              {isDocked ? (
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={resetLocalState}
+                  disabled={!hasChanges}
+                  data-testid="settings-reset"
+                >
+                  Reset
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className={styles.cancelBtn}
+                  onClick={onClose}
+                  data-testid="settings-cancel"
+                >
+                  Cancel
+                </button>
+              )}
+              <button
+                type="button"
+                className={styles.applyBtn}
+                onClick={handleApply}
+                disabled={!hasChanges}
+                data-testid="settings-apply"
+              >
+                Apply
+              </button>
+            </>
+          )}
         </div>
       )}
     </>,
