@@ -76,6 +76,17 @@ import { useClickOutside } from "../shared/useClickOutside";
 import { useListboxKeyboard } from "../shared/useListboxKeyboard";
 import { FilterPickerPopover } from "../shared/FilterPickerPopover";
 import styles from "./SettingsPanel.module.css";
+import {
+  applyHierarchyDefaults,
+  collapseHierarchyFields,
+  expandHierarchyFields,
+  findHierarchyForLevel,
+  getHierarchies,
+  getHierarchyConflict,
+  isHierarchyName,
+  removeHierarchyLevels,
+} from "../engine/hierarchies";
+import HierarchyIcon, { hierarchyTitle } from "../shared/HierarchyIcon";
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -539,6 +550,8 @@ interface ZoneChipProps {
   groupCount?: number;
   /** Opens the GroupManagerDialog for this field when the badge is clicked. */
   onOpenGroupManager?: () => void;
+  /** Levels when this chip stands for a hierarchy (shows a tree icon). */
+  hierarchyLevels?: readonly string[];
 }
 
 const ZoneChip: FC<ZoneChipProps> = ({
@@ -554,6 +567,7 @@ const ZoneChip: FC<ZoneChipProps> = ({
   aggregationControl,
   groupCount,
   onOpenGroupManager,
+  hierarchyLevels,
 }): ReactElement => {
   const [menuOpen, setMenuOpen] = useState(false);
   const chipRef = useRef<HTMLSpanElement>(null);
@@ -591,8 +605,14 @@ const ZoneChip: FC<ZoneChipProps> = ({
       {...attributes}
       {...(isDragDisabled ? {} : listeners)}
       data-testid={`settings-${zone}-chip-${field}`}
+      title={
+        hierarchyLevels ? hierarchyTitle(field, hierarchyLevels) : undefined
+      }
     >
       {!isFrozen && <GripDotsIcon />}
+      {hierarchyLevels && (
+        <HierarchyIcon testId={`settings-${zone}-hierarchy-icon-${field}`} />
+      )}
       {displayLabel ?? field}
       {isValues && aggLabel && (
         <span className={styles.chipAggLabel}>({aggLabel})</span>
@@ -919,6 +939,8 @@ interface DraggableAvailableChipProps {
   onToggleMenu: () => void;
   chipRef?: (el: HTMLSpanElement | null) => void;
   isAssigned?: boolean;
+  /** Levels when this chip stands for a hierarchy (shows a tree icon). */
+  hierarchyLevels?: readonly string[];
 }
 
 const DraggableAvailableChip: FC<DraggableAvailableChipProps> = ({
@@ -927,6 +949,7 @@ const DraggableAvailableChip: FC<DraggableAvailableChipProps> = ({
   onToggleMenu,
   chipRef,
   isAssigned,
+  hierarchyLevels,
 }): ReactElement => {
   const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
     id: `available-${field}`,
@@ -941,10 +964,16 @@ const DraggableAvailableChip: FC<DraggableAvailableChipProps> = ({
       className={`${styles.availableChip} ${isAssigned ? styles.availableChipAssigned : ""} ${isDragging ? styles.availableChipDragging : ""}`}
       onClick={onToggleMenu}
       data-testid={`settings-available-${field}`}
+      title={
+        hierarchyLevels ? hierarchyTitle(field, hierarchyLevels) : undefined
+      }
       {...attributes}
       {...listeners}
     >
       <GripDotsIcon />
+      {hierarchyLevels && (
+        <HierarchyIcon testId={`settings-available-hierarchy-icon-${field}`} />
+      )}
       {displayLabel ?? field}
     </span>
   );
@@ -1812,8 +1841,15 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   const containerRef = useRef<HTMLDivElement>(null);
 
   // -- Staged local state --
-  const [localRows, setLocalRows] = useState<string[]>(config.rows);
-  const [localCols, setLocalCols] = useState<string[]>(config.columns);
+  // The draft holds rows/columns in the logical view: a hierarchy's full run
+  // of levels appears as one token (its name) and is expanded again on Apply.
+  const hierarchies = useMemo(() => getHierarchies(config), [config]);
+  const [localRows, setLocalRows] = useState<string[]>(() =>
+    collapseHierarchyFields(config.rows, getHierarchies(config)),
+  );
+  const [localCols, setLocalCols] = useState<string[]>(() =>
+    collapseHierarchyFields(config.columns, getHierarchies(config)),
+  );
   const [localVals, setLocalVals] = useState<string[]>(config.values);
   const [localAgg, setLocalAgg] = useState<AggregationConfig>(
     config.aggregation,
@@ -1870,6 +1906,10 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // DnD state
   const [dragActiveZone, setDragActiveZone] = useState<string | null>(null);
   const [dragActiveZoneInvalid, setDragActiveZoneInvalid] = useState(false);
+  // Specific explanation for the current invalid drop (hierarchy cases).
+  const [dragInvalidReason, setDragInvalidReason] = useState<string | null>(
+    null,
+  );
 
   // External config change detection
   const configFingerprintRef = useRef(stringifyPivotConfig(config));
@@ -1877,8 +1917,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // Reset local state when panel opens
   useEffect(() => {
     if (open) {
-      setLocalRows(config.rows);
-      setLocalCols(config.columns);
+      setLocalRows(collapseHierarchyFields(config.rows, hierarchies));
+      setLocalCols(collapseHierarchyFields(config.columns, hierarchies));
       setLocalVals(config.values);
       setLocalAgg(config.aggregation);
       setLocalShowAs(config.show_values_as ?? {});
@@ -1939,9 +1979,10 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // -- Available fields computation --
   const numericSet = useMemo(() => new Set(numericColumns), [numericColumns]);
 
-  const availableFields = useMemo(() => {
-    return allColumns;
-  }, [allColumns]);
+  const availableFields = useMemo(
+    () => [...Object.keys(hierarchies), ...allColumns],
+    [allColumns, hierarchies],
+  );
 
   const showFieldSearch = availableFields.length > FIELD_SEARCH_THRESHOLD;
   const normalizedSearch = searchQuery.trim().toLowerCase();
@@ -1991,6 +2032,22 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   // -- Add field to zone --
   const addToZone = useCallback(
     (field: string, zone: ZoneKey) => {
+      if (isHierarchyName(hierarchies, field)) {
+        // Hierarchies live on rows or columns only, and take over any of their
+        // levels that were placed there individually.
+        if (zone !== "rows" && zone !== "columns") return;
+        if ((zone === "rows" ? localCols : localRows).includes(field)) return;
+        setLocalRows((r) => removeHierarchyLevels(r, hierarchies, field));
+        setLocalCols((c) => removeHierarchyLevels(c, hierarchies, field));
+        const setter = zone === "rows" ? setLocalRows : setLocalCols;
+        setter((arr) => (arr.includes(field) ? arr : [...arr, field]));
+        return;
+      }
+      if (
+        (zone === "rows" || zone === "columns") &&
+        getHierarchyConflict(field, hierarchies, [...localRows, ...localCols])
+      )
+        return;
       if (zone === "rows") {
         if (localCols.includes(field)) return;
         if (!localRows.includes(field)) setLocalRows((r) => [...r, field]);
@@ -2010,13 +2067,39 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
           setLocalFilterFields((f) => [...f, field]);
       }
     },
-    [localRows, localCols, localVals, localFilterFields, numericSet],
+    [
+      localRows,
+      localCols,
+      localVals,
+      localFilterFields,
+      numericSet,
+      hierarchies,
+    ],
+  );
+
+  // A hierarchy chip is frozen when any of its levels is.
+  const isFieldFrozen = useCallback(
+    (field: string): boolean =>
+      isHierarchyName(hierarchies, field)
+        ? hierarchies[field].some((l) => frozenColumns?.has(l))
+        : !!frozenColumns?.has(field),
+    [frozenColumns, hierarchies],
+  );
+
+  const isLevelOfPlacedHierarchy = useCallback(
+    (field: string): boolean => {
+      const owner = findHierarchyForLevel(hierarchies, field);
+      return (
+        !!owner && (localRows.includes(owner) || localCols.includes(owner))
+      );
+    },
+    [hierarchies, localRows, localCols],
   );
 
   // -- Remove from zone --
   const removeFromZone = useCallback(
     (field: string, zone: ZoneKey) => {
-      if (frozenColumns?.has(field)) return;
+      if (isFieldFrozen(field)) return;
       if (zone === "rows") {
         setLocalRows((r) => r.filter((f) => f !== field));
       } else if (zone === "columns") {
@@ -2035,13 +2118,37 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
         removeFromFilterZone(field);
       }
     },
-    [frozenColumns, localVals, removeFromFilterZone],
+    [isFieldFrozen, localVals, removeFromFilterZone],
   );
 
   // -- Move between zones (validates constraints before mutating) --
   const moveToZone = useCallback(
     (field: string, fromZone: ZoneKey, toZone: ZoneKey) => {
       if (frozenColumns?.has(field) || fromZone === toZone) return;
+
+      if (isHierarchyName(hierarchies, field)) {
+        if (toZone !== "rows" && toZone !== "columns") return;
+        // Rows <-> columns: the hierarchy takes over levels placed there.
+        if (toZone === "rows") {
+          setLocalCols((c) => c.filter((f) => f !== field));
+          setLocalRows((r) => [
+            ...removeHierarchyLevels(r, hierarchies, field),
+            field,
+          ]);
+        } else {
+          setLocalRows((r) => r.filter((f) => f !== field));
+          setLocalCols((c) => [
+            ...removeHierarchyLevels(c, hierarchies, field),
+            field,
+          ]);
+        }
+        return;
+      }
+      if (
+        (toZone === "rows" || toZone === "columns") &&
+        getHierarchyConflict(field, hierarchies, [...localRows, ...localCols])
+      )
+        return;
 
       if (toZone === "values" && !numericSet.has(field)) return;
 
@@ -2120,6 +2227,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
       localRows,
       localCols,
       removeFromFilterZone,
+      hierarchies,
     ],
   );
 
@@ -2220,7 +2328,40 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
 
   const getAvailableChipMenu = useCallback(
     (field: string) => {
-      if (frozenColumns?.has(field)) return [];
+      if (isFieldFrozen(field)) return [];
+
+      // Hierarchies: rows/columns only (no Values, no Filters).
+      if (isHierarchyName(hierarchies, field)) {
+        if (localRows.includes(field))
+          return [
+            {
+              label: "Move to Columns",
+              action: () => moveToZone(field, "rows", "columns"),
+            },
+            {
+              label: "Remove from Rows",
+              action: () => removeFromZone(field, "rows"),
+            },
+          ];
+        if (localCols.includes(field))
+          return [
+            {
+              label: "Move to Rows",
+              action: () => moveToZone(field, "columns", "rows"),
+            },
+            {
+              label: "Remove from Columns",
+              action: () => removeFromZone(field, "columns"),
+            },
+          ];
+        return [
+          { label: "Add to Rows", action: () => addToZone(field, "rows") },
+          {
+            label: "Add to Columns",
+            action: () => addToZone(field, "columns"),
+          },
+        ];
+      }
 
       const inRows = localRows.includes(field);
       const inCols = localCols.includes(field);
@@ -2238,13 +2379,20 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
       }
 
       if (!inRows && !inCols && !inVals) {
-        const items: { label: string; action: () => void }[] = [
-          { label: "Add to Rows", action: () => addToZone(field, "rows") },
-          {
-            label: "Add to Columns",
-            action: () => addToZone(field, "columns"),
-          },
-        ];
+        // A level whose hierarchy is already placed can't go on an axis.
+        const items: { label: string; action: () => void }[] =
+          isLevelOfPlacedHierarchy(field)
+            ? []
+            : [
+                {
+                  label: "Add to Rows",
+                  action: () => addToZone(field, "rows"),
+                },
+                {
+                  label: "Add to Columns",
+                  action: () => addToZone(field, "columns"),
+                },
+              ];
         if (numericSet.has(field)) {
           items.push({
             label: "Add to Values",
@@ -2303,6 +2451,11 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
       getRowChipMenu,
       getColChipMenu,
       getValChipMenu,
+      isFieldFrozen,
+      isLevelOfPlacedHierarchy,
+      hierarchies,
+      moveToZone,
+      removeFromZone,
     ],
   );
 
@@ -2523,17 +2676,45 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     zone?: string;
   } | null>(null);
 
-  const canDropToZone = useCallback(
-    (field: string, fromZone: ZoneKey | undefined, toZone: ZoneKey): boolean =>
-      canDropFieldToZone({
+  // Why `field` can't be dropped on `toZone`, or null when it can. Only
+  // hierarchy cases carry a specific message; DropZone shows its default.
+  const getDropBlockReason = useCallback(
+    (
+      field: string,
+      fromZone: ZoneKey | undefined,
+      toZone: ZoneKey,
+    ): string | null => {
+      if (isHierarchyName(hierarchies, field)) {
+        if (toZone === "values") return "Hierarchies can't be added to Values";
+        if (toZone === "filters")
+          return "Hierarchies can't be used as filters. Add a level instead.";
+        // Rows <-> columns moves and adds are handled by moveToZone/addToZone.
+        return null;
+      }
+      if (toZone === "rows" || toZone === "columns") {
+        const conflict = getHierarchyConflict(field, hierarchies, [
+          ...localRows,
+          ...localCols,
+        ]);
+        if (conflict) return conflict;
+      }
+      return canDropFieldToZone({
         field,
         fromZone,
         toZone,
         numericFields: numericSet,
         rowFields: localRows,
         columnFields: localCols,
-      }),
-    [numericSet, localCols, localRows],
+      })
+        ? null
+        : "";
+    },
+    [numericSet, localCols, localRows, hierarchies],
+  );
+  const canDropToZone = useCallback(
+    (field: string, fromZone: ZoneKey | undefined, toZone: ZoneKey): boolean =>
+      getDropBlockReason(field, fromZone, toZone) === null,
+    [getDropBlockReason],
   );
 
   // Unified ordered list of measure ids (real fields + synthetic ids) for the
@@ -2585,11 +2766,13 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
       if (activeData?.type === "synthetic") {
         setDragActiveZone(null);
         setDragActiveZoneInvalid(false);
+        setDragInvalidReason(null);
         return;
       }
       if (!over) {
         setDragActiveZone(null);
         setDragActiveZoneInvalid(false);
+        setDragInvalidReason(null);
         return;
       }
       const targetZone =
@@ -2597,18 +2780,19 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
         (over.data.current?.type === "container"
           ? String(over.id).replace("sp-zone-", "")
           : null);
-      const isValidDrop =
+      const blockReason =
         activeData?.field && targetZone
-          ? canDropToZone(
+          ? getDropBlockReason(
               activeData.field,
               activeData.zone as ZoneKey | undefined,
               targetZone as ZoneKey,
             )
-          : true;
+          : null;
       setDragActiveZone(targetZone);
-      setDragActiveZoneInvalid(!isValidDrop);
+      setDragActiveZoneInvalid(blockReason !== null);
+      setDragInvalidReason(blockReason || null);
     },
-    [canDropToZone],
+    [getDropBlockReason],
   );
 
   // Shared by handleDragEnd: apply a unified reorder across the Values zone
@@ -2641,6 +2825,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
       const { active, over } = event;
       setDragActiveZone(null);
       setDragActiveZoneInvalid(false);
+      setDragInvalidReason(null);
       setDragOverlay(null);
       if (!over) return;
 
@@ -2736,6 +2921,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
   const handleDragCancel = useCallback(() => {
     setDragActiveZone(null);
     setDragActiveZoneInvalid(false);
+    setDragInvalidReason(null);
     setDragOverlay(null);
   }, []);
 
@@ -2771,8 +2957,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
 
     let newConfig: PivotConfigV1 = {
       ...config,
-      rows: localRows,
-      columns: localCols,
+      rows: expandHierarchyFields(localRows, hierarchies),
+      columns: expandHierarchyFields(localCols, hierarchies),
       values: localVals,
       aggregation: localAgg,
       show_values_as:
@@ -2818,6 +3004,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     }
 
     newConfig = cleanupConfigAfterFieldChanges(config, newConfig);
+    // A hierarchy newly placed on an axis opens at its top level.
+    newConfig = applyHierarchyDefaults(config, newConfig);
     onConfigChange(newConfig);
     configFingerprintRef.current = stringifyPivotConfig(newConfig);
 
@@ -2844,6 +3032,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     localFilters,
     onConfigChange,
     onClose,
+    hierarchies,
   ]);
 
   // -- Available fields container: auto-size on mount, resize freely, persist to localStorage --
@@ -2944,8 +3133,10 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     const initColTotals = config.show_column_totals ?? config.show_totals;
     const initSynthetics = config.synthetic_measures ?? [];
 
-    if (!arrEq(localRows, config.rows)) return true;
-    if (!arrEq(localCols, config.columns)) return true;
+    if (!arrEq(localRows, collapseHierarchyFields(config.rows, hierarchies)))
+      return true;
+    if (!arrEq(localCols, collapseHierarchyFields(config.columns, hierarchies)))
+      return true;
     if (!arrEq(localVals, config.values)) return true;
     if (JSON.stringify(localAgg) !== JSON.stringify(config.aggregation))
       return true;
@@ -2996,6 +3187,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
     localFilterFields,
     localFilters,
     localShowAs,
+    hierarchies,
   ]);
 
   // -- Panel open/close animation --
@@ -3126,7 +3318,14 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
                 <DraggableAvailableChip
                   key={f}
                   field={f}
-                  displayLabel={getRenderedValueLabel(config, f)}
+                  displayLabel={
+                    isHierarchyName(hierarchies, f)
+                      ? f
+                      : getRenderedValueLabel(config, f)
+                  }
+                  hierarchyLevels={
+                    isHierarchyName(hierarchies, f) ? hierarchies[f] : undefined
+                  }
                   onToggleMenu={() => {
                     if (getAvailableChipMenu(f).length === 0) return;
                     openAddMenu(f);
@@ -3135,7 +3334,8 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
                     localRows.includes(f) ||
                     localCols.includes(f) ||
                     localVals.includes(f) ||
-                    localFilterFields.includes(f)
+                    localFilterFields.includes(f) ||
+                    isLevelOfPlacedHierarchy(f)
                   }
                   chipRef={(el) => {
                     if (el) availChipRefs.current.set(f, el);
@@ -3190,6 +3390,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
             zoneId="filters"
             isActive={dragActiveZone === "filters" && !dragActiveZoneInvalid}
             isInvalid={dragActiveZone === "filters" && dragActiveZoneInvalid}
+            invalidMessage={dragInvalidReason ?? undefined}
           >
             <SortableContext
               items={localFilterFields.map((f) => makeZoneItemId("filters", f))}
@@ -3225,6 +3426,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
             zoneId="rows"
             isActive={dragActiveZone === "rows" && !dragActiveZoneInvalid}
             isInvalid={dragActiveZone === "rows" && dragActiveZoneInvalid}
+            invalidMessage={dragInvalidReason ?? undefined}
           >
             <SortableContext
               items={rowSortableIds}
@@ -3243,8 +3445,17 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
                       id={makeZoneItemId("rows", field)}
                       zone="rows"
                       field={field}
-                      displayLabel={getDimensionLabel(config, field)}
-                      isFrozen={frozenColumns?.has(field)}
+                      displayLabel={
+                        isHierarchyName(hierarchies, field)
+                          ? field
+                          : getDimensionLabel(config, field)
+                      }
+                      isFrozen={isFieldFrozen(field)}
+                      hierarchyLevels={
+                        isHierarchyName(hierarchies, field)
+                          ? hierarchies[field]
+                          : undefined
+                      }
                       onRemove={(f) => removeFromZone(f, "rows")}
                       menuItems={[]}
                       groupCount={gc}
@@ -3266,6 +3477,7 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
             zoneId="columns"
             isActive={dragActiveZone === "columns" && !dragActiveZoneInvalid}
             isInvalid={dragActiveZone === "columns" && dragActiveZoneInvalid}
+            invalidMessage={dragInvalidReason ?? undefined}
           >
             <SortableContext
               items={colSortableIds}
@@ -3284,8 +3496,17 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
                       id={makeZoneItemId("columns", field)}
                       zone="columns"
                       field={field}
-                      displayLabel={getDimensionLabel(config, field)}
-                      isFrozen={frozenColumns?.has(field)}
+                      displayLabel={
+                        isHierarchyName(hierarchies, field)
+                          ? field
+                          : getDimensionLabel(config, field)
+                      }
+                      isFrozen={isFieldFrozen(field)}
+                      hierarchyLevels={
+                        isHierarchyName(hierarchies, field)
+                          ? hierarchies[field]
+                          : undefined
+                      }
                       onRemove={(f) => removeFromZone(f, "columns")}
                       menuItems={[]}
                       groupCount={gc}
@@ -3307,7 +3528,9 @@ const SettingsPanel: FC<SettingsPanelProps> = ({
             zoneId="values"
             isActive={dragActiveZone === "values" && !dragActiveZoneInvalid}
             isInvalid={dragActiveZone === "values" && dragActiveZoneInvalid}
-            invalidMessage="Only numeric fields can be added to Values"
+            invalidMessage={
+              dragInvalidReason ?? "Only numeric fields can be added to Values"
+            }
           >
             <SortableContext
               items={valSortableIds}

@@ -80,6 +80,17 @@ import {
   makeItemId,
   parseItemId,
 } from "./DndFieldChip";
+import {
+  applyHierarchyDefaults,
+  collapseHierarchyFields,
+  fromLogicalConfig,
+  getHierarchies,
+  getHierarchyConflict,
+  hasHierarchies,
+  isHierarchyName,
+  toLogicalConfig,
+  type Hierarchies,
+} from "../engine/hierarchies";
 import SettingsPanel, {
   canDropFieldToZone,
   InlineAggPicker,
@@ -123,6 +134,36 @@ export interface ToolbarProps {
   onToggleFullscreen?: () => void;
   /** Opens the GroupManagerDialog for a row/col dimension field. */
   onOpenGroupManager?: (field: string) => void;
+}
+
+/**
+ * Toolbar drops that hierarchies forbid: a hierarchy into Values or Filters,
+ * or a level onto an axis that already holds its hierarchy.
+ */
+function isHierarchyDropBlocked(
+  field: string,
+  targetZone: string,
+  hierarchies: Hierarchies,
+  logicalRows: readonly string[],
+  logicalCols: readonly string[],
+  sourceZone?: string,
+): boolean {
+  if (isHierarchyName(hierarchies, field)) {
+    return targetZone === "values" || targetZone === "filters";
+  }
+  if (
+    (targetZone === "rows" || targetZone === "columns") &&
+    sourceZone !== "rows" &&
+    sourceZone !== "columns"
+  ) {
+    return (
+      getHierarchyConflict(field, hierarchies, [
+        ...logicalRows,
+        ...logicalCols,
+      ]) !== null
+    );
+  }
+  return false;
 }
 
 function configsEqual(a: PivotConfigV1, b: PivotConfigV1): boolean {
@@ -454,6 +495,32 @@ const Toolbar: FC<ToolbarProps> = ({
     [config, onConfigChange],
   );
 
+  // Hierarchies: the zone cards show a full run of a hierarchy's levels as a
+  // single chip. Edits run on that logical view and are expanded back to level
+  // fields before emitting (see engine/hierarchies.ts).
+  const hierarchies = useMemo(() => getHierarchies(config), [config]);
+  const logicalRows = useMemo(
+    () => collapseHierarchyFields(config.rows, hierarchies),
+    [config.rows, hierarchies],
+  );
+  const logicalCols = useMemo(
+    () => collapseHierarchyFields(config.columns, hierarchies),
+    [config.columns, hierarchies],
+  );
+  /** Expand a logical-view edit, clean up derived state, apply defaults. */
+  const emitLogicalEdit = useCallback(
+    (logicalUpdated: PivotConfigV1) => {
+      const expanded = fromLogicalConfig(logicalUpdated);
+      emitIfChanged(
+        applyHierarchyDefaults(
+          config,
+          cleanupConfigAfterFieldChanges(config, expanded),
+        ),
+      );
+    },
+    [config, emitIfChanged],
+  );
+
   const handleValueAggChange = useCallback(
     (field: string, agg: AggregationType) => {
       emitIfChanged({
@@ -483,6 +550,23 @@ const Toolbar: FC<ToolbarProps> = ({
   const handleRemoveField = useCallback(
     (zone: ZoneKey, field: string) => {
       if (frozenColumns?.has(field)) return;
+      if (hasHierarchies(hierarchies) && zone !== "values") {
+        const logical = toLogicalConfig(config);
+        if (
+          isHierarchyName(hierarchies, field) &&
+          hierarchies[field].some((l) => frozenColumns?.has(l))
+        )
+          return;
+        emitLogicalEdit(
+          zone === "rows"
+            ? { ...logical, rows: logical.rows.filter((f) => f !== field) }
+            : {
+                ...logical,
+                columns: logical.columns.filter((f) => f !== field),
+              },
+        );
+        return;
+      }
       const nextConfig =
         zone === "rows"
           ? { ...config, rows: config.rows.filter((item) => item !== field) }
@@ -497,7 +581,7 @@ const Toolbar: FC<ToolbarProps> = ({
               };
       emitIfChanged(cleanupConfigAfterFieldChanges(config, nextConfig));
     },
-    [config, emitIfChanged, frozenColumns],
+    [config, emitIfChanged, frozenColumns, hierarchies, emitLogicalEdit],
   );
 
   const handleRemoveSynthetic = useCallback(
@@ -626,10 +710,23 @@ const Toolbar: FC<ToolbarProps> = ({
         setActiveOverZone(null);
         return;
       }
+      if (
+        field &&
+        isHierarchyDropBlocked(
+          field,
+          targetZone,
+          hierarchies,
+          logicalRows,
+          logicalCols,
+        )
+      ) {
+        setActiveOverZone(null);
+        return;
+      }
 
       setActiveOverZone(targetZone);
     },
-    [numericColumns],
+    [numericColumns, hierarchies, logicalRows, logicalCols],
   );
 
   const handleDragEnd = useCallback(
@@ -692,6 +789,29 @@ const Toolbar: FC<ToolbarProps> = ({
       if (!targetZone) return;
 
       const overField = (over.data.current as { field?: string })?.field;
+      if (hasHierarchies(hierarchies)) {
+        if (
+          isHierarchyDropBlocked(
+            field,
+            targetZone,
+            hierarchies,
+            logicalRows,
+            logicalCols,
+            sourceZone,
+          )
+        )
+          return;
+        const logicalUpdated = applyDragMove({
+          sourceZone: sourceZone as ZoneKey,
+          targetZone: targetZone as ZoneKey,
+          field,
+          overField,
+          config: toLogicalConfig(config),
+          numericColumns,
+        });
+        if (logicalUpdated) emitLogicalEdit(logicalUpdated);
+        return;
+      }
       const updated = applyDragMove({
         sourceZone: sourceZone as ZoneKey,
         targetZone: targetZone as ZoneKey,
@@ -702,7 +822,15 @@ const Toolbar: FC<ToolbarProps> = ({
       });
       if (updated) emitIfChanged(updated);
     },
-    [config, emitIfChanged, numericColumns],
+    [
+      config,
+      emitIfChanged,
+      numericColumns,
+      hierarchies,
+      logicalRows,
+      logicalCols,
+      emitLogicalEdit,
+    ],
   );
 
   const utilGroupRef = useRef<HTMLDivElement>(null);
@@ -864,7 +992,8 @@ const Toolbar: FC<ToolbarProps> = ({
             label="Rows"
             testId="toolbar-rows"
             zoneId="rows"
-            selected={config.rows}
+            selected={logicalRows}
+            hierarchies={hierarchies}
             disabled={locked}
             frozenColumns={frozenColumns}
             sortConfig={getPrimarySortConfig(config.row_sort)}
@@ -887,7 +1016,8 @@ const Toolbar: FC<ToolbarProps> = ({
             label="Columns"
             testId="toolbar-columns"
             zoneId="columns"
-            selected={config.columns}
+            selected={logicalCols}
+            hierarchies={hierarchies}
             disabled={locked}
             frozenColumns={frozenColumns}
             sortConfig={getPrimarySortConfig(config.col_sort)}
@@ -945,6 +1075,11 @@ const Toolbar: FC<ToolbarProps> = ({
               ) : (
                 <DragOverlayChip
                   field={activeField.field}
+                  hierarchyLevels={
+                    isHierarchyName(hierarchies, activeField.field)
+                      ? hierarchies[activeField.field]
+                      : undefined
+                  }
                   displayLabel={
                     activeField.zone === "rows" ||
                     activeField.zone === "columns"
@@ -1237,6 +1372,8 @@ interface ZoneCardProps {
   isValues?: boolean;
   emptyHint?: string;
   showFilterIndicators?: boolean;
+  /** Hierarchy definitions; chips named after one show a tree icon. */
+  hierarchies?: Hierarchies;
 }
 
 const ZoneCard: FC<ZoneCardProps> = ({
@@ -1264,6 +1401,7 @@ const ZoneCard: FC<ZoneCardProps> = ({
   isValues,
   emptyHint,
   showFilterIndicators = true,
+  hierarchies,
 }): ReactElement => {
   const resolvedEmptyHint =
     emptyHint ?? (disabled ? undefined : "Drag fields here");
@@ -1354,12 +1492,21 @@ const ZoneCard: FC<ZoneCardProps> = ({
               // in `selected` (guards against transient ordering states).
               if (isValues && !valuesSet.has(id)) return null;
               const col = id;
-              const isFrozen = frozenColumns?.has(col);
+              const hierarchyLevels =
+                hierarchies && isHierarchyName(hierarchies, col)
+                  ? hierarchies[col]
+                  : undefined;
+              // A hierarchy chip reflects its levels' frozen/filter state.
+              const memberFields = hierarchyLevels ?? [col];
+              const isFrozen = memberFields.some((f) => frozenColumns?.has(f));
               const hasFilter =
                 showFilterIndicators &&
-                filters?.[col] &&
-                ((filters[col].include && filters[col].include.length > 0) ||
-                  (filters[col].exclude && filters[col].exclude.length > 0));
+                memberFields.some(
+                  (f) =>
+                    filters?.[f] &&
+                    ((filters[f].include && filters[f].include.length > 0) ||
+                      (filters[f].exclude && filters[f].exclude.length > 0)),
+                );
               const currentShowAs = showValuesAs?.[col] ?? "raw";
               const currentAggregation = aggregation?.[col] ?? "sum";
               return (
@@ -1368,7 +1515,10 @@ const ZoneCard: FC<ZoneCardProps> = ({
                   id={makeItemId(zoneId, col)}
                   zone={zoneId}
                   field={col}
-                  displayLabel={displayLabelForField?.(col)}
+                  displayLabel={
+                    hierarchyLevels ? col : displayLabelForField?.(col)
+                  }
+                  hierarchyLevels={hierarchyLevels}
                   testId={testId}
                   isFrozen={isFrozen}
                   disabled={disabled}

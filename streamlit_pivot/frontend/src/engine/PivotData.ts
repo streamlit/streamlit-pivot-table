@@ -2154,7 +2154,12 @@ export class PivotData {
         }
 
         result.push({ type: "subtotal", key: groupPrefix, level });
-        if (!collapsed.has(makeKeyString(groupPrefix))) {
+        // A ragged-hierarchy leaf has nothing beneath it but empty levels, so
+        // it never expands (see isLeafGroup).
+        if (
+          !collapsed.has(makeKeyString(groupPrefix)) &&
+          !this.isLeafGroup(groupPrefix)
+        ) {
           visit(idx, end, level + 1, groupPrefix);
         }
         idx = end;
@@ -2175,6 +2180,83 @@ export class PivotData {
     }
 
     return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Ragged hierarchies
+  // ---------------------------------------------------------------------------
+
+  private _raggedLeafGroups: Set<string> | null = null;
+
+  /**
+   * True when the row group `prefix` is a leaf of a ragged hierarchy: a node
+   * whose only data is a single row with every deeper hierarchy level empty
+   * (e.g. a "CEO Office" with no department or team). Such a node is shown as
+   * a leaf without an expand toggle instead of a chain of "(empty)" children.
+   *
+   * Applies to the named hierarchy whose levels are the innermost row
+   * dimensions, at nodes on that hierarchy's levels. A value-axis segment
+   * (values_axis="rows") on the end of `prefix` is ignored.
+   */
+  isLeafGroup(prefix: readonly string[]): boolean {
+    if (this._raggedLeafGroups === null) {
+      this._raggedLeafGroups = this._computeRaggedLeafGroups();
+    }
+    if (this._raggedLeafGroups.size === 0) return false;
+    const dims =
+      prefix.length > 0 &&
+      decodeValueFieldSegment(prefix[prefix.length - 1]!) !== null
+        ? prefix.slice(0, -1)
+        : prefix;
+    return this._raggedLeafGroups.has(makeKeyString([...dims]));
+  }
+
+  private _computeRaggedLeafGroups(): Set<string> {
+    const leaves = new Set<string>();
+    const rows = this._config.rows;
+    const numLevels = rows.length;
+    // Find the hierarchy whose levels are the trailing row dimensions.
+    let start = -1;
+    for (const levels of Object.values(this._config.hierarchies ?? {})) {
+      const n = levels.length;
+      if (
+        n >= 2 &&
+        n <= numLevels &&
+        levels.every((level, i) => rows[numLevels - n + i] === level)
+      ) {
+        start = numLevels - n;
+        break;
+      }
+    }
+    if (start < 0) return leaves;
+
+    const isEmpty = (v: string | undefined) => !v || v === "(null)";
+    // Per group prefix: how many leaf rows it holds, and whether they all
+    // have empty values below the prefix's level.
+    const counts = new Map<string, number>();
+    const emptyBelow = new Map<string, boolean>();
+    for (const key of this._getDimRowKeys()) {
+      for (let level = start; level < numLevels - 1; level++) {
+        if (isEmpty(key[level])) break; // an empty node is not a leaf itself
+        const prefixStr = makeKeyString(key.slice(0, level + 1));
+        counts.set(prefixStr, (counts.get(prefixStr) ?? 0) + 1);
+        let tailEmpty = true;
+        for (let j = level + 1; j < numLevels; j++) {
+          if (!isEmpty(key[j])) {
+            tailEmpty = false;
+            break;
+          }
+        }
+        emptyBelow.set(
+          prefixStr,
+          (emptyBelow.get(prefixStr) ?? true) && tailEmpty,
+        );
+      }
+    }
+    for (const [prefixStr, count] of counts) {
+      if (count === 1 && emptyBelow.get(prefixStr)) leaves.add(prefixStr);
+    }
+    return leaves;
   }
 
   // ---------------------------------------------------------------------------

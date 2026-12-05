@@ -23,6 +23,7 @@ import {
   useState,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
 } from "react";
 import { COLUMN_VIRTUALIZATION_THRESHOLD } from "../engine/perf";
@@ -81,7 +82,7 @@ function upperBound(offsets: number[], target: number): number {
 const VirtualScroll: FC<VirtualScrollProps> = ({
   totalRows,
   totalColumns,
-  rowHeight,
+  rowHeight: estimatedRowHeight,
   columnWidth,
   columnWidths,
   containerHeight,
@@ -96,6 +97,15 @@ const VirtualScroll: FC<VirtualScrollProps> = ({
   tableClassName,
 }): ReactElement => {
   const scrollRef = useRef<HTMLDivElement>(null);
+  const bodyTableRef = useRef<HTMLTableElement>(null);
+  // `rowHeight` is an estimate: real rows can be taller (borders, line
+  // height, subtotal styling). Laying out with a short estimate drifts a bit
+  // per row, so far down the list rows overlap and the last ones end up
+  // hidden behind the totals row. Lay out with the measured average instead.
+  const [measuredRowHeight, setMeasuredRowHeight] = useState<number | null>(
+    null,
+  );
+  const rowHeight = measuredRowHeight ?? estimatedRowHeight;
   const [scrollTop, setScrollTop] = useState(0);
   const [scrollLeft, setScrollLeft] = useState(0);
   const [measuredWidth, setMeasuredWidth] = useState(0);
@@ -198,6 +208,15 @@ const VirtualScroll: FC<VirtualScrollProps> = ({
 
   const colRange: [number, number] = [startCol, endCol];
 
+  useLayoutEffect(() => {
+    const table = bodyTableRef.current;
+    const rendered = endRow - startRow;
+    if (!table || rendered <= 0) return;
+    const avg = table.getBoundingClientRect().height / rendered;
+    // 0 in environments without layout (jsdom); ignore sub-pixel noise.
+    if (avg > 0 && Math.abs(avg - rowHeight) > 0.5) setMeasuredRowHeight(avg);
+  });
+
   return (
     <div
       ref={scrollRef}
@@ -211,7 +230,9 @@ const VirtualScroll: FC<VirtualScrollProps> = ({
     >
       <div
         style={{
-          height: totalContentHeight + headerHeight,
+          // A minimum, not a fixed height: the totals row below the rows adds
+          // its own height, and a sticky element can't extend past its parent.
+          minHeight: totalContentHeight + headerHeight,
           width: totalContentWidth,
           minWidth: "100%",
           position: "relative",
@@ -244,6 +265,7 @@ const VirtualScroll: FC<VirtualScrollProps> = ({
           }}
         >
           <table
+            ref={bodyTableRef}
             role="grid"
             className={tableClassName}
             style={{
@@ -263,7 +285,22 @@ const VirtualScroll: FC<VirtualScrollProps> = ({
         </div>
 
         {renderTotalsRow && (
+          // The rows above are absolutely positioned, so without this spacer
+          // the totals row's place in the flow is right under the header: it
+          // covered the first row whenever the rows didn't fill the viewport
+          // (e.g. a collapsed hierarchy) and the last row when scrolled to the
+          // end. The spacer puts it after the rows; sticky bottom still pins
+          // it while rows overflow. (A margin wouldn't do: a sticky element's
+          // margin box can't leave its parent, which blocks the pinning.)
           <div
+            aria-hidden="true"
+            data-testid="virtual-scroll-totals-spacer"
+            style={{ height: totalContentHeight }}
+          />
+        )}
+        {renderTotalsRow && (
+          <div
+            data-testid="virtual-scroll-totals"
             style={{
               position: "sticky",
               bottom: 0,

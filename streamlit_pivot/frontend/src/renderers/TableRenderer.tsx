@@ -3509,14 +3509,17 @@ export function renderSubtotalRow(
                 {
                   dataTestId: "pivot-row-header",
                   dimIndex: level,
-                  leadingToggle: onToggleGroup ? (
-                    <HierarchyToggleButton
-                      collapsed={isCollapsed}
-                      label={dimLabel}
-                      dataTestId={`pivot-group-toggle-${groupKeyStr}`}
-                      onClick={() => onToggleGroup(groupKeyStr)}
-                    />
-                  ) : null,
+                  // Ragged-hierarchy leaves have no children to reveal.
+                  reserveToggleSpace: true,
+                  leadingToggle:
+                    onToggleGroup && !pivotData.isLeafGroup(parentKey) ? (
+                      <HierarchyToggleButton
+                        collapsed={isCollapsed}
+                        label={dimLabel}
+                        dataTestId={`pivot-group-toggle-${groupKeyStr}`}
+                        onClick={() => onToggleGroup(groupKeyStr)}
+                      />
+                    ) : null,
                 },
               );
             })()
@@ -3742,14 +3745,17 @@ export function renderSubtotalRow(
                 {
                   dataTestId: "pivot-row-header",
                   dimIndex: level,
-                  leadingToggle: onToggleGroup ? (
-                    <HierarchyToggleButton
-                      collapsed={isCollapsed}
-                      label={label}
-                      dataTestId={`pivot-group-toggle-${groupKeyStr}`}
-                      onClick={() => onToggleGroup(groupKeyStr)}
-                    />
-                  ) : null,
+                  // Ragged-hierarchy leaves have no children to reveal.
+                  reserveToggleSpace: true,
+                  leadingToggle:
+                    onToggleGroup && !pivotData.isLeafGroup(parentKey) ? (
+                      <HierarchyToggleButton
+                        collapsed={isCollapsed}
+                        label={label}
+                        dataTestId={`pivot-group-toggle-${groupKeyStr}`}
+                        onClick={() => onToggleGroup(groupKeyStr)}
+                      />
+                    ) : null,
                 },
               );
             })()

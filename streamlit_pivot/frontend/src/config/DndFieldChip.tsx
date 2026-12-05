@@ -25,6 +25,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import type { AggregationType, ShowValuesAs } from "../engine/types";
 import styles from "./Toolbar.module.css";
+import HierarchyIcon, { hierarchyTitle } from "../shared/HierarchyIcon";
 
 const SEPARATOR = "::";
 
@@ -53,6 +54,8 @@ export interface FieldChipProps {
   aggregationControl?: ReactNode;
   /** Replaces the static % badge with an interactive display-mode picker */
   displayControl?: ReactNode;
+  /** Levels when this chip stands for a hierarchy (shows a tree icon). */
+  hierarchyLevels?: readonly string[];
 }
 
 const GripDotsIcon: FC = () => (
@@ -88,10 +91,14 @@ function ChipContent({
   aggregationControl,
   displayControl,
   showDragHandle,
+  hierarchyLevels,
 }: FieldChipProps & { showDragHandle?: boolean }): ReactElement {
   return (
     <>
       {showDragHandle && <GripDotsIcon />}
+      {hierarchyLevels && (
+        <HierarchyIcon testId={`${testId}-hierarchy-icon-${field}`} />
+      )}
       <span
         className={styles.chipLabelText}
         data-testid={`${testId}-chip-label-${field}`}
@@ -185,6 +192,11 @@ export const SortableFieldChip: FC<SortableFieldChipProps> = ({
       {...attributes}
       {...(isDragDisabled ? {} : listeners)}
       data-testid={`${chipProps.testId}-chip-${field}`}
+      title={
+        chipProps.hierarchyLevels
+          ? hierarchyTitle(field, chipProps.hierarchyLevels)
+          : undefined
+      }
     >
       <ChipContent
         field={field}
