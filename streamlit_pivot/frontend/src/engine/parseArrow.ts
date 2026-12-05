@@ -15,7 +15,7 @@
  * limitations under the License.
  */
 
-import { tableFromIPC, Table, Vector } from "apache-arrow";
+import { tableFromIPC, Table, Type, Vector } from "apache-arrow";
 import type { DataRecord } from "./PivotData";
 import type { ColumnarDataSource, ColumnType, ColumnTypeMap } from "./types";
 
@@ -73,9 +73,50 @@ const ARROW_TYPE_MAP: Record<number, ColumnType> = {
   20: "string", // Type.LargeUtf8
 };
 
+/** The parts of an Arrow dictionary column chunk read by `decodeDictionary`. */
+interface DictionaryChunk {
+  readonly length: number;
+  readonly nullCount: number;
+  readonly values: ArrayLike<number> | BigInt64Array;
+  readonly dictionary?: Vector;
+  getValid(index: number): boolean;
+}
+
+/**
+ * Values of a dictionary-encoded column as a flat array, decoding each
+ * dictionary entry once. Arrow's own `get(i)` decodes the UTF-8 string on
+ * every read, which dominated aggregation time on large string dimensions.
+ * Returns null when the layout isn't the expected one (the caller then reads
+ * through `get`).
+ */
+function decodeDictionary(vec: Vector): unknown[] | null {
+  const out: unknown[] = new Array(vec.length);
+  const decodedDictionaries = new Map<Vector, unknown[]>();
+  let row = 0;
+  for (const chunk of vec.data as unknown as DictionaryChunk[]) {
+    const codes = chunk.values;
+    const dictionary = chunk.dictionary;
+    if (!dictionary || codes instanceof BigInt64Array) return null;
+    let entries = decodedDictionaries.get(dictionary);
+    if (!entries) {
+      entries = new Array(dictionary.length);
+      for (let i = 0; i < dictionary.length; i++)
+        entries[i] = dictionary.get(i);
+      decodedDictionaries.set(dictionary, entries);
+    }
+    const hasNulls = chunk.nullCount > 0;
+    for (let i = 0; i < chunk.length; i++, row++) {
+      out[row] = hasNulls && !chunk.getValid(i) ? null : entries[codes[i]!];
+    }
+  }
+  return row === vec.length ? out : null;
+}
+
 export class ArrowDataSource implements ColumnarDataSource {
   private readonly columnMap = new Map<string, Vector>();
   private readonly float64Cache = new Map<string, Float64Array | null>();
+  /** Per-column value readers, built on first read of each column. */
+  private readonly readers = new Map<string, (rowIndex: number) => unknown>();
 
   constructor(private readonly table: Table) {
     for (const field of table.schema.fields) {
@@ -89,8 +130,22 @@ export class ArrowDataSource implements ColumnarDataSource {
   }
 
   getValue(rowIndex: number, fieldName: string): unknown {
+    let read = this.readers.get(fieldName);
+    if (!read) {
+      read = this.createReader(fieldName);
+      this.readers.set(fieldName, read);
+    }
+    return read(rowIndex);
+  }
+
+  private createReader(fieldName: string): (rowIndex: number) => unknown {
     const vec = this.columnMap.get(fieldName);
-    return vec ? vec.get(rowIndex) : undefined;
+    if (!vec) return () => undefined;
+    if (vec.type.typeId === Type.Dictionary) {
+      const values = decodeDictionary(vec);
+      if (values) return (rowIndex) => values[rowIndex];
+    }
+    return (rowIndex) => vec.get(rowIndex);
   }
 
   getColumnNames(): string[] {
@@ -136,7 +191,13 @@ export class ArrowDataSource implements ColumnarDataSource {
   getColumnTypes(): ColumnTypeMap {
     const result: ColumnTypeMap = new Map();
     for (const field of this.table.schema.fields) {
-      const mapped = ARROW_TYPE_MAP[field.type.typeId];
+      // Dictionary-encoded columns (pandas categoricals) take the type of
+      // their values.
+      const typeId =
+        field.type.typeId === Type.Dictionary
+          ? field.type.dictionary.typeId
+          : field.type.typeId;
+      const mapped = ARROW_TYPE_MAP[typeId];
       if (mapped) result.set(field.name, mapped);
     }
     return result;

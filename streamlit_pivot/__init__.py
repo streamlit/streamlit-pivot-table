@@ -559,6 +559,53 @@ _PAYLOAD_MB_THRESHOLD = 50
 # _ROW_REDUCTION_RATIO-fold.
 _ROW_REDUCTION_MIN_ROWS = 100_000
 _ROW_REDUCTION_RATIO = 10
+# Dictionary encoding of client_only payloads (see _dictionary_encode_strings):
+# applied to frames of at least _DICT_ENCODE_MIN_ROWS rows, for string columns
+# with at most _DICT_ENCODE_MAX_UNIQUE_RATIO distinct values per row.
+_DICT_ENCODE_MIN_ROWS = 10_000
+_DICT_ENCODE_MAX_UNIQUE_RATIO = 0.5
+
+
+def _dictionary_encode_strings(df: Any) -> Any:
+    """Send repetitive string columns as categoricals (Arrow dictionaries).
+
+    In client_only mode every row is shipped to the browser, which reads each
+    dimension value of every row while aggregating. A plain Arrow string
+    column is decoded from UTF-8 on every read there; a dictionary column is
+    decoded once per distinct value. Dictionary encoding also shrinks the
+    payload (200k rows over a few hundred org units: 24.6 MB -> 5.9 MB) and
+    speeds up Arrow serialization.
+
+    Returns ``df`` itself when nothing qualifies, otherwise a shallow copy with
+    the qualifying columns converted; ``df`` is never modified. Only columns
+    whose non-null values are all strings are converted, so values, nulls and
+    column types reach the frontend unchanged.
+    """
+    n_rows = len(df)
+    if n_rows < _DICT_ENCODE_MIN_ROWS:
+        return df
+    max_unique = n_rows * _DICT_ENCODE_MAX_UNIQUE_RATIO
+    converted: dict[Any, Any] = {}
+    for col in df.columns:
+        series = df[col]
+        if not isinstance(series, pd.Series):
+            continue  # duplicate column labels
+        dtype = series.dtype
+        if isinstance(dtype, pd.CategoricalDtype) or not (
+            dtype == object or pd.api.types.is_string_dtype(dtype)
+        ):
+            continue
+        if pd.api.types.infer_dtype(series, skipna=True) != "string":
+            continue
+        categorical = series.astype("category")
+        if len(categorical.cat.categories) <= max_unique:
+            converted[col] = categorical
+    if not converted:
+        return df
+    encoded = df.copy(deep=False)
+    for col, categorical in converted.items():
+        encoded[col] = categorical
+    return encoded
 
 
 def _get_temporal_hierarchy_levels(grain: str) -> list[str]:
@@ -5174,7 +5221,7 @@ def st_pivot_table(
         totals_sidecar = _entry.hybrid_totals
         filter_val_sidecar = _entry.filter_field_values
     else:
-        materialized_data = filtered_data
+        materialized_data = _dictionary_encode_strings(filtered_data)
         totals_sidecar = None
         filter_val_sidecar = None
     effective_execution_mode = (
