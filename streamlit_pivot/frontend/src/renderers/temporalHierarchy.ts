@@ -37,6 +37,7 @@ import {
   type ColumnTypeMap,
   getEffectiveDateGrain,
   getTemporalHierarchyLevels,
+  isTreeRowLayout,
 } from "../engine/types";
 import type { ColSlot } from "./TableRenderer";
 
@@ -543,7 +544,7 @@ export function applyTemporalRowCollapse(
   config: PivotConfigV1,
 ): VisibleRowEntry[] {
   if (temporalInfos.length === 0) return entries;
-  const hierarchyMode = config.row_layout === "hierarchy";
+  const hierarchyMode = isTreeRowLayout(config);
 
   const collapsedSets = new Map<string, Set<string>>();
   for (const tInfo of temporalInfos) {

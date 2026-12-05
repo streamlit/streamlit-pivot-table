@@ -38,6 +38,7 @@ import {
   type PivotConfigV1,
   type ShowValuesAs,
   type SortConfig,
+  isTreeRowLayout,
 } from "../engine/types";
 import VirtualScroll from "../shared/VirtualScroll";
 import HeaderMenu from "./HeaderMenu";
@@ -364,13 +365,13 @@ const VirtualizedTableRenderer: FC<VirtualizedTableRendererProps> = ({
       estimateRowHeaderWidths(
         config.rows.map((field) => getDimensionLabel(config, field)),
         allRowKeys,
-        config.row_layout === "hierarchy",
+        isTreeRowLayout(config),
         DEFAULT_COL_WIDTH,
       ),
     [config, allRowKeys],
   );
   const effectiveNumRowDims =
-    (config.row_layout === "hierarchy"
+    (isTreeRowLayout(config)
       ? 1
       : config.rows.length === 0
         ? 1
@@ -381,7 +382,7 @@ const VirtualizedTableRenderer: FC<VirtualizedTableRendererProps> = ({
 
   const useSubtotals =
     config.rows.length >= 2 &&
-    (config.row_layout === "hierarchy" || !!config.show_subtotals);
+    (isTreeRowLayout(config) || !!config.show_subtotals);
   const collapsedSet = useMemo(() => {
     const raw = config.collapsed_groups ?? [];
     if (raw.includes("__ALL__")) {
@@ -439,11 +440,11 @@ const VirtualizedTableRenderer: FC<VirtualizedTableRendererProps> = ({
   const groupedRows: GroupedRow[] | null = useMemo(
     () =>
       useSubtotals
-        ? config.row_layout === "hierarchy"
+        ? isTreeRowLayout(config)
           ? pivotData.getHierarchyRowKeys()
           : pivotData.getGroupedRowKeys()
         : null,
-    [useSubtotals, pivotData, config.row_layout],
+    [useSubtotals, pivotData, config],
   );
 
   const visibleRowEntries = useMemo(() => {

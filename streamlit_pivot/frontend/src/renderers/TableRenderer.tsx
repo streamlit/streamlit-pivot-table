@@ -60,6 +60,7 @@ import {
   type TopNFilter,
   type ValueFilter,
   isValuesOnRows,
+  isTreeRowLayout,
 } from "../engine/types";
 import {
   countCollapsibleLevels,
@@ -2306,7 +2307,7 @@ interface ProjectedRowRenderContext {
 const HIERARCHY_INDENT_PX = 16;
 
 function isHierarchyLayout(config: PivotConfigV1): boolean {
-  return config.row_layout === "hierarchy";
+  return isTreeRowLayout(config);
 }
 
 function getHierarchyPadding(depth: number): string {

@@ -36,6 +36,7 @@ import {
   showRowTotals,
   showColumnTotals,
   showTotalForMeasure,
+  isTreeRowLayout,
 } from "./types";
 import { formatWithPattern, formatPercent, normalizeToUTC } from "./formatters";
 import { formatTemporalParentLabel } from "./dateGrouping";
@@ -601,7 +602,7 @@ export function buildExportIR(
   const includeVisibleRowTotals = includeRowTotals && rowTotalValues.length > 0;
   const rowDims = config.rows;
   const colDims = config.columns;
-  const hierarchyMode = config.row_layout === "hierarchy";
+  const hierarchyMode = isTreeRowLayout(config);
   const valuesOnRows = isValuesOnRows(config);
   // When rows=[] and values_axis="rows", the value-label IS the only leading
   // column — no blank placeholder. So skip the +1 in that specific combination.

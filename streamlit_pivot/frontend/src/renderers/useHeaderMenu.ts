@@ -33,6 +33,7 @@ import {
   isPeriodComparisonMode,
   normalizeToggleList,
   validatePivotConfigRuntime,
+  isTreeRowLayout,
 } from "../engine/types";
 import {
   buildCellClickPayload,
@@ -261,7 +262,7 @@ export function useHeaderMenu({
   const menuOnSubtotalToggle =
     onConfigChange &&
     menuTarget?.axis === "row" &&
-    config.row_layout !== "hierarchy" &&
+    !isTreeRowLayout(config) &&
     menuTarget.dimension !== config.rows[config.rows.length - 1] &&
     config.rows.length >= 2
       ? handleSubtotalToggle

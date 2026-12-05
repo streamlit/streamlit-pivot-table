@@ -41,6 +41,7 @@ import {
   type TopNFilter,
   type ValueFilter,
   getRenderedValueFields,
+  isTreeRowLayout,
 } from "./types";
 import {
   compileFormula,
@@ -1949,7 +1950,7 @@ export class PivotData {
     }
 
     const subtotalsVal =
-      this._config.row_layout === "hierarchy" && rowDims.length >= 2
+      isTreeRowLayout(this._config) && rowDims.length >= 2
         ? true
         : this._config.show_subtotals;
     if (rowDims.length < 2 || !subtotalsVal) {

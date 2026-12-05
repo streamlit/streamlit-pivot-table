@@ -501,6 +501,20 @@ export function isValuesOnRows(
   return config.values_axis === "rows";
 }
 
+/**
+ * Returns true when rows render as a single indented tree column.
+ * `row_layout="hierarchy"` only takes effect with at least one row field: with
+ * none there is no tree to draw, so the table falls back to the table layout
+ * (otherwise an empty tree cell is rendered before the Total label, shifting
+ * every value one column right). The stored `row_layout` is kept, so adding
+ * row fields back restores the tree.
+ */
+export function isTreeRowLayout(
+  config: Pick<PivotConfigV1, "row_layout" | "rows">,
+): boolean {
+  return config.row_layout === "hierarchy" && config.rows.length > 0;
+}
+
 /** Type guard: is the value a legacy string sort direction? */
 function isLegacySortDirection(v: unknown): v is LegacySortDirection {
   return (
