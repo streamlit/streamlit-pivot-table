@@ -524,7 +524,7 @@ How it behaves:
 - **Opens at the top level.** On rows, the table uses the tree layout and starts collapsed. Expanding a node reveals only its direct children. This applies both to hierarchies set from Python and to ones added in the UI. Subtotals are switched on automatically, including when you pass `row_layout="table"`. On columns, column groups start collapsed.
 - **Ragged hierarchies.** In the tree layout, a node whose deeper levels are all empty (`None`, `NaN` or `""`) appears as a leaf without an expand toggle. For example, a "CEO Office" row with no department or team behaves this way. This applies to the hierarchy placed last on `rows`.
 - **No duplicates.** A hierarchy and one of its own levels can't be on the axes at the same time. The UI blocks the drop and explains why. Adding a hierarchy removes any of its levels that were already placed individually. Hierarchies can't be used as filters or values, so filter on a level instead.
-- **Efficient with large data.** The hierarchy's levels are ordinary row or column dimensions, so sorting, filtering, export, drill-down and `threshold_hybrid` server-side pre-aggregation all work unchanged. In `auto` mode the pivot-shape estimate counts the level combinations that actually occur in the data. It does not use the product of each level's distinct values, which for nested levels overestimates the shape by orders of magnitude. That keeps large hierarchies in the faster client-side mode when they fit.
+- **Efficient with large data.** The hierarchy's levels are ordinary row or column dimensions, so sorting, filtering, export, drill-down and `threshold_hybrid` server-side pre-aggregation all work unchanged. In `auto` mode the pivot-shape estimate counts the level combinations that actually occur in the data. It does not use the product of each level's distinct values, which for nested levels overestimates the shape by orders of magnitude. Moderate datasets with large hierarchies therefore stay in the faster client-side mode. Datasets of 100,000+ rows that aggregate to far fewer nodes are pre-aggregated in Python, so the browser receives one row per node instead of every raw row.
 - **Validation.** Hierarchy names must not be DataFrame columns, each needs at least 2 distinct level columns, and a column can belong to only one hierarchy. The definitions always come from Python, so a persisted config can't bring back stale ones.
 
 To build a hierarchy from a single path column, split it into level columns first:
@@ -1257,13 +1257,14 @@ st_pivot_table(
 )
 ```
 
-**Auto thresholds (0.5.0+):** In `"auto"` mode, the component evaluates three independent conditions in order and switches to server-side pre-aggregation when any one is met:
+**Auto thresholds (0.5.0+):** In `"auto"` mode, the component evaluates four independent conditions in order and switches to server-side pre-aggregation when any one is met:
 
 1. **Row ceiling** — dataset has ≥ 500,000 rows (regardless of cardinality or payload size)
 2. **Payload size** — estimated Arrow payload is ≥ 50 MB (using shallow `memory_usage`; O(columns) cost)
-3. **Pivot shape** — estimated visible cells > 5,000 or pivot groups > 10,000 after running `nunique()` on dimension columns
+3. **Pivot shape** — estimated visible cells > 5,000 or pivot groups > 10,000 after running `nunique()` on dimension columns (for a [dimension hierarchy](#dimension-hierarchies), the level combinations that actually occur)
+4. **Row reduction** — dataset has ≥ 100,000 rows and aggregates to at least 10× fewer pivot groups. Browser-side aggregation cost grows with the number of rows, so a large dataset is pre-aggregated even when the resulting pivot is small.
 
-Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:payload`, `auto:pivot_shape`, or `auto:client_only`) that appears in the `executionReason` component metric for debugging. Forced modes return `forced:client_only` or `forced:threshold_hybrid`; incompatible configs (e.g. a field used as both a dimension and a value) return `incompatible:dim_value_overlap`.
+Each check produces a machine-readable reason code (`auto:row_ceiling`, `auto:payload`, `auto:pivot_shape`, `auto:row_reduction`, or `auto:client_only`) that appears in the `executionReason` component metric for debugging. Forced modes return `forced:client_only` or `forced:threshold_hybrid`; incompatible configs (e.g. a field used as both a dimension and a value) return `incompatible:dim_value_overlap`.
 
 **Supported aggregations:** All 10 aggregation types are supported in hybrid mode. `count` and `count_distinct` work on any column type; all other aggregations (`sum`, `avg`, `min`, `max`, `median`, `percentile_90`, `first`, `last`) coerce values to numeric and ignore non-numeric entries, consistent with client-only mode behavior. For non-decomposable aggregations (`avg`, `count_distinct`, `median`, `percentile_90`, `first`, `last`), the server computes correct totals and subtotals via a sidecar payload, ensuring accuracy that client-side re-aggregation alone cannot provide.
 

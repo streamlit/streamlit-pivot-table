@@ -550,6 +550,15 @@ _HARD_HYBRID_CEILING = 500_000
 # Payload threshold (MB) for the second auto-selection check.  Uses shallow
 # memory_usage (deep=False) so it is O(columns) even on string DataFrames.
 _PAYLOAD_MB_THRESHOLD = 50
+# Row-reduction check (fourth auto-selection check).  Client-side aggregation
+# cost grows with the number of *rows* shipped, not with the pivot shape, so a
+# large dataset that aggregates to a small pivot (e.g. 200k rows -> a few
+# hundred hierarchy nodes) is still slow in the browser: every row is
+# transferred, decoded and aggregated there.  Above _ROW_REDUCTION_MIN_ROWS
+# rows, pre-aggregate whenever grouping shrinks the data at least
+# _ROW_REDUCTION_RATIO-fold.
+_ROW_REDUCTION_MIN_ROWS = 100_000
+_ROW_REDUCTION_RATIO = 10
 
 
 def _get_temporal_hierarchy_levels(grain: str) -> list[str]:
@@ -948,6 +957,8 @@ def _should_use_threshold_hybrid(
     * ``auto:row_ceiling``        — dataset rows ≥ _HARD_HYBRID_CEILING
     * ``auto:payload``            — estimated Arrow payload ≥ _PAYLOAD_MB_THRESHOLD MB
     * ``auto:pivot_shape``        — visible cells or pivot groups exceed budget
+    * ``auto:row_reduction``      — large dataset that aggregates to far fewer
+      groups, so pre-aggregating shrinks the payload substantially
     * ``auto:client_only``        — dataset stays within all budgets
     """
     compatible, compat_reason = _can_use_threshold_hybrid(config)
@@ -1013,6 +1024,22 @@ def _should_use_threshold_hybrid(
             f"auto:pivot_shape — estimated pivot shape ({row_groups:,} row groups × "
             f"{col_groups:,} col groups = {estimated_pivot_groups:,} groups, "
             f"{visible_cells:,} visible cells) exceeds client-side comfort budget"
+        )
+
+    # ── Check 4: row reduction (O(1) given the estimates above) ─────────────
+    # A small pivot shape doesn't make a large dataset cheap on the client:
+    # transfer, decode and aggregation all scale with rows. The group estimate
+    # is an upper bound (row groups x col groups), so the real reduction is at
+    # least this large.
+    if (
+        len(df) >= _ROW_REDUCTION_MIN_ROWS
+        and len(df) >= estimated_pivot_groups * _ROW_REDUCTION_RATIO
+    ):
+        return True, (
+            f"auto:row_reduction — dataset has {len(df):,} rows but aggregates to "
+            f"an estimated {estimated_pivot_groups:,} pivot groups or fewer "
+            f"(≥ {_ROW_REDUCTION_RATIO}× fewer than rows); pre-aggregating "
+            "server-side avoids shipping and aggregating every row in the browser"
         )
 
     return False, (

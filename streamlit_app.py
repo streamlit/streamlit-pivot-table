@@ -3910,8 +3910,10 @@ users **drill down node by node** without dragging each level to Rows.
   icon. Drag **Geo** to Columns, or move **Org** from Rows to Columns.
 - Try dragging `org_level2` onto Rows while **Org** is there. The drop is blocked
   because the hierarchy already includes that level.
-- Tick **Use 200k rows** to see a large dataset. In `auto` mode, the pivot-shape
-  estimate counts the 85 org units that actually exist. It does not multiply each
+- Tick **Use 200k rows** to see a large dataset. In `auto` mode the 200k rows are
+  pre-aggregated in Python to one row per org unit and year (85 org units), so the
+  browser stays fast. Smaller datasets with large hierarchies stay client-side, because
+  the size estimate counts the org units that actually exist instead of multiplying each
   level's distinct values.
 
 **API parameters used:** `hierarchies`

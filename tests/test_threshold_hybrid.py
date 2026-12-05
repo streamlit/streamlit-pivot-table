@@ -2513,3 +2513,100 @@ def test_agg_cache_invalidated_on_adaptive_grains_change(pivot_module, monkeypat
     )
 
     assert len(prepare_calls) == 2, "cache should miss when adaptive_date_grains change"
+
+
+# ---------------------------------------------------------------------------
+# Row-reduction check (auto:row_reduction)
+# ---------------------------------------------------------------------------
+
+
+def _reduction_cfg(rows=("r",)):
+    return {
+        "rows": list(rows),
+        "columns": [],
+        "values": ["v"],
+        "aggregation": {"v": "sum"},
+        "synthetic_measures": [],
+    }
+
+
+def _reduction_df(n_rows, n_groups):
+    return pd.DataFrame(
+        {
+            "r": [f"g{i % n_groups}" for i in range(n_rows)],
+            "v": np.ones(n_rows),
+        }
+    )
+
+
+def test_row_reduction_prefers_hybrid_for_large_low_group_data(
+    pivot_module, monkeypatch
+):
+    """Many rows aggregating to a small pivot are pre-aggregated server-side."""
+    monkeypatch.setattr(pivot_module, "_ROW_REDUCTION_MIN_ROWS", 1_000)
+    use, reason = pivot_module._should_use_threshold_hybrid(
+        _reduction_df(2_000, 50), _reduction_cfg(), "auto"
+    )
+    assert use is True
+    assert reason.startswith("auto:row_reduction")
+
+
+def test_row_reduction_not_applied_below_min_rows(pivot_module, monkeypatch):
+    monkeypatch.setattr(pivot_module, "_ROW_REDUCTION_MIN_ROWS", 1_000)
+    use, reason = pivot_module._should_use_threshold_hybrid(
+        _reduction_df(999, 50), _reduction_cfg(), "auto"
+    )
+    assert use is False
+    assert reason.startswith("auto:client_only")
+
+
+def test_row_reduction_not_applied_when_grouping_barely_shrinks(
+    pivot_module, monkeypatch
+):
+    """Below the ratio, pre-aggregation wouldn't save enough to pay off."""
+    monkeypatch.setattr(pivot_module, "_ROW_REDUCTION_MIN_ROWS", 1_000)
+    monkeypatch.setattr(pivot_module, "_ROW_REDUCTION_RATIO", 10)
+    # 2,000 rows / 400 groups = 5x reduction; shape stays within budget.
+    use, reason = pivot_module._should_use_threshold_hybrid(
+        _reduction_df(2_000, 400), _reduction_cfg(), "auto"
+    )
+    assert use is False
+    assert reason.startswith("auto:client_only")
+
+
+def test_row_reduction_respects_explicit_client_only(pivot_module, monkeypatch):
+    monkeypatch.setattr(pivot_module, "_ROW_REDUCTION_MIN_ROWS", 1_000)
+    use, reason = pivot_module._should_use_threshold_hybrid(
+        _reduction_df(2_000, 50), _reduction_cfg(), "client_only"
+    )
+    assert use is False
+    assert reason.startswith("forced:client_only")
+
+
+def test_row_reduction_default_thresholds_on_large_hierarchy(pivot_module):
+    """200k rows over ~85 org units x 3 years: auto pre-aggregates server-side.
+
+    Regression: the hierarchy-aware group estimate made this shape look small
+    enough for the client, which then aggregated all 200k rows in the browser.
+    """
+    rng = np.random.default_rng(7)
+    n = 200_000
+    units = [f"u{i}" for i in range(85)]
+    org = [f"div{i % 4}" for i in range(85)]
+    idx = rng.integers(0, 85, n)
+    df = pd.DataFrame(
+        {
+            "org1": np.array(org)[idx],
+            "org2": np.array(units)[idx],
+            "Year": rng.choice([2023, 2024, 2025], n),
+            "v": np.ones(n),
+        }
+    )
+    cfg = {
+        **_reduction_cfg(rows=("org1", "org2")),
+        "columns": ["Year"],
+        "hierarchies": {"Org": ["org1", "org2"]},
+    }
+    use, reason = pivot_module._should_use_threshold_hybrid(df, cfg, "auto")
+    assert use is True
+    assert reason.startswith("auto:row_reduction"), reason
